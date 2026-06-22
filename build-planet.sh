@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Resumable planet -> geocoder index pipeline.
+# Re-run any time: finished stages are skipped, a partial download resumes.
+set -euo pipefail
+cd "$(dirname "$0")"
+
+DATA="${DATA:-./data}"
+mkdir -p "$DATA"
+PLANET="$DATA/planet-latest.osm.pbf"
+FILTERED="$DATA/filtered.osm.pbf"
+LOCATED="$DATA/located.osm.pbf"
+INDEX="${INDEX:-$DATA/geocoder.sqlite}"
+URL="${URL:-https://planet.openstreetmap.org/pbf/planet-latest.osm.pbf}"
+
+log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*"; }
+
+# --- Stage 1: download planet (no osmium needed; resumable) ---
+if [ -f "$PLANET" ]; then
+	log "planet present ($(du -h "$PLANET" | cut -f1)), skipping download"
+else
+	log "downloading planet from $URL (~80GB, resumable)..."
+	touch "$PLANET.part"
+	curl -L --fail --retry 5 --retry-delay 10 -C - -o "$PLANET.part" "$URL"
+	mv "$PLANET.part" "$PLANET"
+	log "download complete ($(du -h "$PLANET" | cut -f1))"
+fi
+
+# --- osmium gate ---
+if ! command -v osmium >/dev/null; then
+	log "osmium not installed -- cannot filter/build yet."
+	log "Install it, then re-run this script (the download will be skipped):"
+	log "    sudo chown -R \$(whoami) /opt/homebrew && brew install osmium-tool"
+	exit 0
+fi
+
+# --- Stage 2: filter to named places, POIs, named streets ---
+if [ -f "$FILTERED" ]; then
+	log "filtered present, skipping"
+else
+	log "tags-filter -> $FILTERED"
+	osmium tags-filter --overwrite -o "$FILTERED.part" "$PLANET" \
+		nw/place \
+		w/highway=motorway,trunk,primary,secondary,tertiary,residential,unclassified,living_street,pedestrian,road \
+		nw/amenity nw/shop nw/tourism nw/leisure nw/historic nw/office nw/railway nw/aeroway \
+		nw/natural=peak
+	mv "$FILTERED.part" "$FILTERED"
+	log "filtered done ($(du -h "$FILTERED" | cut -f1))"
+fi
+
+# --- Stage 3: add node locations to ways (street/POI-way centroids) ---
+if [ -f "$LOCATED" ]; then
+	log "located present, skipping"
+else
+	log "add-locations-to-ways -> $LOCATED"
+	# ponytail: default flex_mem index; the filtered node set fits 64GB RAM.
+	# If it ever OOMs, add: -i sparse_file_array,"$DATA/loc.idx"
+	osmium add-locations-to-ways --overwrite -o "$LOCATED.part" "$FILTERED"
+	mv "$LOCATED.part" "$LOCATED"
+	log "located done ($(du -h "$LOCATED" | cut -f1))"
+fi
+
+# --- Stage 4: build the SQLite/FTS5 index ---
+log "building index -> $INDEX"
+go build -o geocoder .
+./geocoder build -in "$LOCATED" -out "$INDEX.part"
+mv "$INDEX.part" "$INDEX"
+log "DONE -> $INDEX ($(du -h "$INDEX" | cut -f1))"
+log "you can now reclaim space: rm $PLANET $FILTERED $LOCATED"
