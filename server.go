@@ -1,6 +1,7 @@
 package main
 
 import (
+	"database/sql"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -17,6 +18,7 @@ var finder tzf.F
 func serve(args []string) {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	addr := fs.String("addr", ":8080", "listen address")
+	indexPath := fs.String("index", "geocoder.sqlite", "index file")
 	fs.Parse(args)
 
 	var err error
@@ -25,10 +27,37 @@ func serve(args []string) {
 		log.Fatalf("load timezone data: %v", err)
 	}
 
+	db, err := OpenIndex(*indexPath)
+	if err != nil {
+		log.Fatalf("open index %s: %v", *indexPath, err)
+	}
+
 	http.HandleFunc("/timezone", timezoneHandler)
+	http.HandleFunc("/search", searchHandler(db))
 
 	log.Printf("listening on %s", *addr)
 	log.Fatal(http.ListenAndServe(*addr, nil))
+}
+
+func searchHandler(db *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		q := r.URL.Query().Get("q")
+		if q == "" {
+			http.Error(w, "missing q", http.StatusBadRequest)
+			return
+		}
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		res, err := Search(db, q, limit)
+		if err != nil {
+			http.Error(w, "search failed", http.StatusInternalServerError)
+			log.Printf("search %q: %v", q, err)
+			return
+		}
+		for i := range res {
+			res[i].Timezone = finder.GetTimezoneName(res[i].Lon, res[i].Lat)
+		}
+		writeJSON(w, res)
+	}
 }
 
 func timezoneHandler(w http.ResponseWriter, r *http.Request) {

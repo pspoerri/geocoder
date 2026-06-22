@@ -1,0 +1,51 @@
+package main
+
+import (
+	"path/filepath"
+	"testing"
+)
+
+func sampleFeatures() []Feature {
+	return []Feature{
+		{Name: "Zürich", Type: "city", Lat: 47.3769, Lon: 8.5417, Importance: 0.95, Country: "CH", Locality: "Zürich"},
+		{Name: "Bahnhofstrasse", Type: "street", Lat: 47.371, Lon: 8.539, Importance: 0.15, Country: "CH", Locality: "Zürich"},
+		{Name: "Zermatt", Type: "village", Lat: 46.0207, Lon: 7.7491, Importance: 0.5, Country: "CH", Locality: "Zermatt"},
+	}
+}
+
+func newTestIndex(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "test.sqlite")
+	db, err := OpenIndex(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := CreateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := InsertFeatures(db, sampleFeatures()); err != nil {
+		t.Fatal(err)
+	}
+	if err := PopulateFTS(db); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestIndexRoundTrip(t *testing.T) {
+	path := newTestIndex(t)
+	db, err := OpenIndex(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM features_fts WHERE features_fts MATCH '"zurich"*'`).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	if n == 0 {
+		t.Fatal("expected diacritics-folded match for 'zurich' against 'Zürich'")
+	}
+}
