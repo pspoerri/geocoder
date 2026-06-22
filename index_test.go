@@ -30,6 +30,9 @@ func newTestIndex(t *testing.T) string {
 	if err := PopulateFTS(db); err != nil {
 		t.Fatal(err)
 	}
+	if err := PopulateRtree(db); err != nil {
+		t.Fatal(err)
+	}
 	return path
 }
 

@@ -5,11 +5,13 @@ SQLite/FTS5 index built from OpenStreetMap. One static Go binary, three Go
 deps, no cgo.
 
 - `GET /search?q=&limit=` → ranked `[{name,type,lat,lon,importance,country,locality,timezone}]`
+- `GET /reverse?lat=&lon=` → nearest named feature `{name,type,lat,lon,...,timezone}`
 - `GET /timezone?lat=&lon=` → `{timezone}`
 
-Place + POI + street granularity (no house numbers). Reverse geocoding,
-PMTiles/map rendering, and admin-polygon containment are deliberately out of
-scope — see `docs/superpowers/specs/`.
+Place + POI + street granularity (no house numbers). Reverse returns the
+nearest named feature (via an R*Tree); admin-polygon containment ("which
+city/country contains this point"), PMTiles/map rendering, and house numbers
+are deliberately out of scope — see `docs/superpowers/specs/`.
 
 ## Build the index
 
@@ -42,6 +44,7 @@ over budget.
 ./geocoder serve -index geocoder.sqlite -addr :8080
 
 curl 'localhost:8080/search?q=zurich+bahnhofstrasse&limit=5'
+curl 'localhost:8080/reverse?lat=47.37&lon=8.54'
 curl 'localhost:8080/timezone?lat=47.37&lon=8.54'
 ```
 

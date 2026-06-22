@@ -56,6 +56,9 @@ func TestBuildAndSearchMonaco(t *testing.T) {
 	if err := PopulateFTS(db); err != nil {
 		t.Fatal(err)
 	}
+	if err := PopulateRtree(db); err != nil {
+		t.Fatal(err)
+	}
 
 	res, err := Search(db, "monaco", 5)
 	if err != nil {
@@ -63,6 +66,15 @@ func TestBuildAndSearchMonaco(t *testing.T) {
 	}
 	if len(res) == 0 {
 		t.Fatal("no search results for 'monaco'")
+	}
+
+	// Reverse a point inside Monaco → some nearby named feature.
+	rev, err := Reverse(db, 43.7384, 7.4246)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rev == nil {
+		t.Fatal("reverse found no feature inside Monaco")
 	}
 	db.Close()
 }

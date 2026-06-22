@@ -8,6 +8,7 @@ import (
 	"log"
 	"net/http"
 	"strconv"
+	"strings"
 
 	"github.com/ringsaturn/tzf"
 )
@@ -34,6 +35,7 @@ func serve(args []string) {
 
 	http.HandleFunc("/timezone", timezoneHandler)
 	http.HandleFunc("/search", searchHandler(db))
+	http.HandleFunc("/reverse", reverseHandler(db))
 
 	log.Printf("listening on %s", *addr)
 	log.Fatal(http.ListenAndServe(*addr, nil))
@@ -57,6 +59,32 @@ func searchHandler(db *sql.DB) http.HandlerFunc {
 			res[i].Timezone = finder.GetTimezoneName(res[i].Lon, res[i].Lat)
 		}
 		writeJSON(w, res)
+	}
+}
+
+func reverseHandler(db *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		lat, lon, err := latlon(r)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		f, err := Reverse(db, lat, lon)
+		if err != nil {
+			if strings.Contains(err.Error(), "features_rtree") {
+				http.Error(w, "reverse index unavailable; rebuild the index", http.StatusServiceUnavailable)
+			} else {
+				http.Error(w, "reverse failed", http.StatusInternalServerError)
+				log.Printf("reverse %f,%f: %v", lat, lon, err)
+			}
+			return
+		}
+		if f == nil {
+			http.Error(w, "no feature found near point", http.StatusNotFound)
+			return
+		}
+		f.Timezone = finder.GetTimezoneName(lon, lat) // timezone of the queried point
+		writeJSON(w, f)
 	}
 }
 

@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"math"
 	"strings"
 
 	_ "modernc.org/sqlite"
@@ -27,6 +28,9 @@ CREATE VIRTUAL TABLE IF NOT EXISTS features_fts USING fts5(
   name, locality, country,
   content='features', content_rowid='id',
   tokenize="unicode61 remove_diacritics 2"
+);
+CREATE VIRTUAL TABLE IF NOT EXISTS features_rtree USING rtree(
+  id, minLat, maxLat, minLon, maxLon
 );`)
 	return err
 }
@@ -56,6 +60,14 @@ func InsertFeatures(db *sql.DB, feats []Feature) error {
 func PopulateFTS(db *sql.DB) error {
 	_, err := db.Exec(`INSERT INTO features_fts(rowid, name, locality, country)
 		SELECT id, name, locality, country FROM features`)
+	return err
+}
+
+// PopulateRtree fills the spatial index (points: min == max). Call once after
+// all inserts, alongside PopulateFTS.
+func PopulateRtree(db *sql.DB) error {
+	_, err := db.Exec(`INSERT INTO features_rtree(id, minLat, maxLat, minLon, maxLon)
+		SELECT id, lat, lat, lon, lon FROM features`)
 	return err
 }
 
@@ -106,4 +118,46 @@ LIMIT ?`, match, importanceWeight, limit)
 		out = append(out, f)
 	}
 	return out, rows.Err()
+}
+
+// Reverse returns the nearest named feature to a point, searching ever-wider
+// boxes until one is found. Returns nil if nothing lies within ~5° (e.g. open
+// ocean). ponytail: pure nearest feature; "which admin area contains this
+// point" needs boundary polygons, which we don't index.
+func Reverse(db *sql.DB, lat, lon float64) (*Feature, error) {
+	for _, d := range []float64{0.05, 0.25, 1.0, 5.0} {
+		f, err := nearestWithin(db, lat, lon, d)
+		if err != nil {
+			return nil, err
+		}
+		if f != nil {
+			return f, nil
+		}
+	}
+	return nil, nil
+}
+
+func nearestWithin(db *sql.DB, lat, lon, d float64) (*Feature, error) {
+	// Longitude degrees shrink toward the poles; scale them by cos(lat) so the
+	// distance ordering is roughly metric. ponytail: planar, fine at this
+	// scale; antimeridian wrap ignored.
+	cosLat := math.Cos(lat * math.Pi / 180)
+	k := cosLat * cosLat
+	var f Feature
+	err := db.QueryRow(`
+SELECT f.name, f.type, f.lat, f.lon, f.importance, f.country, f.locality
+FROM features_rtree r JOIN features f ON f.id = r.id
+WHERE r.minLat >= ? AND r.maxLat <= ? AND r.minLon >= ? AND r.maxLon <= ?
+ORDER BY (f.lat-?)*(f.lat-?) + (f.lon-?)*(f.lon-?)*?
+LIMIT 1`,
+		lat-d, lat+d, lon-d, lon+d,
+		lat, lat, lon, lon, k,
+	).Scan(&f.Name, &f.Type, &f.Lat, &f.Lon, &f.Importance, &f.Country, &f.Locality)
+	if err == sql.ErrNoRows {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &f, nil
 }

@@ -49,5 +49,8 @@ func build(args []string) {
 	if err := PopulateFTS(db); err != nil {
 		log.Fatalf("populate fts: %v", err)
 	}
+	if err := PopulateRtree(db); err != nil {
+		log.Fatalf("populate rtree: %v", err)
+	}
 	log.Printf("indexed %d features into %s", total, *out)
 }
