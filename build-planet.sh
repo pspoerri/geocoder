@@ -38,7 +38,7 @@ if [ -f "$FILTERED" ]; then
 	log "filtered present, skipping"
 else
 	log "tags-filter -> $FILTERED"
-	osmium tags-filter --overwrite -o "$FILTERED.part" "$PLANET" \
+	osmium tags-filter -f pbf --overwrite -o "$FILTERED.part" "$PLANET" \
 		nw/place \
 		w/highway=motorway,trunk,primary,secondary,tertiary,residential,unclassified,living_street,pedestrian,road \
 		nw/amenity nw/shop nw/tourism nw/leisure nw/historic nw/office nw/railway nw/aeroway \
@@ -54,7 +54,7 @@ else
 	log "add-locations-to-ways -> $LOCATED"
 	# ponytail: default flex_mem index; the filtered node set fits 64GB RAM.
 	# If it ever OOMs, add: -i sparse_file_array,"$DATA/loc.idx"
-	osmium add-locations-to-ways --overwrite -o "$LOCATED.part" "$FILTERED"
+	osmium add-locations-to-ways -f pbf --overwrite -o "$LOCATED.part" "$FILTERED"
 	mv "$LOCATED.part" "$LOCATED"
 	log "located done ($(du -h "$LOCATED" | cut -f1))"
 fi
