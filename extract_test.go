@@ -1,0 +1,72 @@
+package main
+
+import (
+	"testing"
+
+	"github.com/paulmach/osm"
+)
+
+func TestClassify(t *testing.T) {
+	cases := []struct {
+		tags map[string]string
+		want string
+	}{
+		{map[string]string{"place": "city"}, "city"},
+		{map[string]string{"highway": "residential"}, "street"},
+		{map[string]string{"highway": "motorway_link"}, ""}, // link roads skipped
+		{map[string]string{"amenity": "cafe"}, "poi"},
+		{map[string]string{"natural": "peak"}, "poi"},
+		{map[string]string{"natural": "tree"}, ""},
+		{map[string]string{"barrier": "gate"}, ""},
+	}
+	for _, c := range cases {
+		if got := classify(c.tags); got != c.want {
+			t.Errorf("classify(%v) = %q, want %q", c.tags, got, c.want)
+		}
+	}
+}
+
+func TestImportanceOrdering(t *testing.T) {
+	if importance("city", 400000, true) <= importance("village", 0, false) {
+		t.Fatal("a big city must outrank a plain village")
+	}
+	if importance("street", 0, false) <= 0 {
+		t.Fatal("street importance must be positive")
+	}
+}
+
+func TestNodeFeatureNeedsNameAndType(t *testing.T) {
+	n := &osm.Node{Lat: 47.37, Lon: 8.54, Tags: osm.Tags{
+		{Key: "place", Value: "city"}, {Key: "name", Value: "Zürich"},
+		{Key: "population", Value: "400000"}, {Key: "wikidata", Value: "Q72"},
+	}}
+	f, ok := nodeFeature(n)
+	if !ok || f.Type != "city" || f.Name != "Zürich" {
+		t.Fatalf("nodeFeature = %+v, ok=%v", f, ok)
+	}
+
+	// No name → skipped.
+	n2 := &osm.Node{Lat: 1, Lon: 1, Tags: osm.Tags{{Key: "place", Value: "city"}}}
+	if _, ok := nodeFeature(n2); ok {
+		t.Fatal("unnamed node must be skipped")
+	}
+}
+
+func TestWayFeatureCentroid(t *testing.T) {
+	w := &osm.Way{
+		Tags: osm.Tags{{Key: "highway", Value: "residential"}, {Key: "name", Value: "Bahnhofstrasse"}},
+		Nodes: osm.WayNodes{
+			{Lat: 47.0, Lon: 8.0}, {Lat: 47.2, Lon: 8.4},
+		},
+	}
+	f, ok := wayFeature(w)
+	if !ok {
+		t.Fatal("expected street feature")
+	}
+	if f.Type != "street" || f.Name != "Bahnhofstrasse" {
+		t.Fatalf("got %+v", f)
+	}
+	if f.Lat < 47.0 || f.Lat > 47.2 {
+		t.Fatalf("centroid lat %v not between node lats", f.Lat)
+	}
+}
