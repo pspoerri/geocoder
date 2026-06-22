@@ -1,0 +1,9 @@
+# Keep the build context tiny — never ship the 87GB planet download, the git
+# history, docs, logs, or the local binary into the image build.
+data/
+.git/
+docs/
+geocoder
+*.sqlite
+*.pbf
+*.log

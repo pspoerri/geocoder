@@ -1,0 +1,14 @@
+services:
+  geocoder:
+    build:
+      context: .
+      dockerfile: Containerfile
+    container_name: geocoder
+    ports:
+      - "9008:9008"
+    volumes:
+      # geocoder.sqlite lives here. Mounted rw so SQLite opens it without
+      # fuss; the server only reads. ponytail: a :ro mount needs a
+      # `?mode=ro` DSN in the code — not worth it for a single reader.
+      - ./data:/data
+    restart: unless-stopped
