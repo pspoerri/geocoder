@@ -10,5 +10,6 @@ type Feature struct {
 	Importance float64 `json:"importance"`
 	Country    string  `json:"country,omitempty"`
 	Locality   string  `json:"locality,omitempty"`
+	Alt        string  `json:"-"` // alternate names (name:en, int_name); searched, not shown
 	Timezone   string  `json:"timezone,omitempty"`
 }

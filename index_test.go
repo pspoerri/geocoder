@@ -8,8 +8,10 @@ import (
 func sampleFeatures() []Feature {
 	return []Feature{
 		{Name: "Zürich", Type: "city", Lat: 47.3769, Lon: 8.5417, Importance: 0.95, Country: "CH", Locality: "Zürich"},
-		{Name: "Bahnhofstrasse", Type: "street", Lat: 47.371, Lon: 8.539, Importance: 0.15, Country: "CH", Locality: "Zürich"},
+		{Name: "Bahnhofstrasse", Type: "street", Lat: 47.371, Lon: 8.539, Importance: 0.18, Country: "CH", Locality: "Zürich"},
 		{Name: "Zermatt", Type: "village", Lat: 46.0207, Lon: 7.7491, Importance: 0.5, Country: "CH", Locality: "Zermatt"},
+		{Name: "東京都", Type: "city", Lat: 35.68, Lon: 139.76, Importance: 1.2, Country: "JP", Alt: "Tokyo"},
+		{Name: "Some Cafe", Type: "poi", Lat: 47.3771, Lon: 8.5421, Importance: 0.2, Country: "CH", Locality: "Zürich"},
 	}
 }
 

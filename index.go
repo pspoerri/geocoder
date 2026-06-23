@@ -22,10 +22,11 @@ CREATE TABLE IF NOT EXISTS features(
   lon        REAL NOT NULL,
   importance REAL NOT NULL,
   country    TEXT,
-  locality   TEXT
+  locality   TEXT,
+  alt        TEXT
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS features_fts USING fts5(
-  name, locality, country,
+  name, alt, locality, country,
   content='features', content_rowid='id',
   tokenize="unicode61 remove_diacritics 2"
 );
@@ -41,13 +42,13 @@ func InsertFeatures(db *sql.DB, feats []Feature) error {
 		return err
 	}
 	defer tx.Rollback()
-	stmt, err := tx.Prepare(`INSERT INTO features(name,type,lat,lon,importance,country,locality) VALUES(?,?,?,?,?,?,?)`)
+	stmt, err := tx.Prepare(`INSERT INTO features(name,type,lat,lon,importance,country,locality,alt) VALUES(?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 	for _, f := range feats {
-		if _, err := stmt.Exec(f.Name, f.Type, f.Lat, f.Lon, f.Importance, f.Country, f.Locality); err != nil {
+		if _, err := stmt.Exec(f.Name, f.Type, f.Lat, f.Lon, f.Importance, f.Country, f.Locality, f.Alt); err != nil {
 			return err
 		}
 	}
@@ -58,8 +59,8 @@ func InsertFeatures(db *sql.DB, feats []Feature) error {
 // triggers because the index is built once, never incrementally updated.
 // ponytail: no triggers; add them only if we ever do incremental updates.
 func PopulateFTS(db *sql.DB) error {
-	_, err := db.Exec(`INSERT INTO features_fts(rowid, name, locality, country)
-		SELECT id, name, locality, country FROM features`)
+	_, err := db.Exec(`INSERT INTO features_fts(rowid, name, alt, locality, country)
+		SELECT id, name, alt, locality, country FROM features`)
 	return err
 }
 
@@ -148,7 +149,7 @@ func nearestWithin(db *sql.DB, lat, lon, d float64) (*Feature, error) {
 SELECT f.name, f.type, f.lat, f.lon, f.importance, f.country, f.locality
 FROM features_rtree r JOIN features f ON f.id = r.id
 WHERE r.minLat >= ? AND r.maxLat <= ? AND r.minLon >= ? AND r.maxLon <= ?
-ORDER BY (f.lat-?)*(f.lat-?) + (f.lon-?)*(f.lon-?)*?
+ORDER BY (f.type = 'poi'), (f.lat-?)*(f.lat-?) + (f.lon-?)*(f.lon-?)*?
 LIMIT 1`,
 		lat-d, lat+d, lon-d, lon+d,
 		lat, lat, lon, lon, k,

@@ -36,6 +36,24 @@ func TestSearchRanksCityOverStreet(t *testing.T) {
 	}
 }
 
+// A query in English finds a feature whose primary name is non-Latin, via the
+// alt-name column (name:en / int_name).
+func TestSearchMultilingual(t *testing.T) {
+	path := newTestIndex(t)
+	db, err := OpenIndex(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	res, err := Search(db, "tokyo", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) == 0 || res[0].Name != "東京都" {
+		t.Fatalf("search 'tokyo' = %+v, want 東京都 via alt name", res)
+	}
+}
+
 // Prefix/partial cases MUST pass with the single unicode61 index. Mid-word
 // typos are KNOWN-DEFERRED (Task 3b) and not asserted here.
 func TestSearchPrefixRecall(t *testing.T) {
