@@ -13,6 +13,8 @@ func sampleFeatures() []Feature {
 		{Name: "東京都", Type: "city", Lat: 35.68, Lon: 139.76, Importance: 1.2, Country: "JP", Alt: "Tokyo"},
 		{Name: "Some Cafe", Type: "poi", Lat: 47.3771, Lon: 8.5421, Importance: 0.2, Country: "CH", Locality: "Zürich"},
 		{Name: "Bahnhofstrasse 12", Type: "address", Lat: 47.3705, Lon: 8.5385, Importance: 0.1, Country: "CH", Locality: "Zürich", Alt: "8001"},
+		// Locality is the borough (Westminster); "London" rides in alt via addCity.
+		{Name: "Downing Street 10", Type: "address", Lat: 51.5034, Lon: -0.1276, Importance: 0.1, Country: "GB", Locality: "Westminster", Alt: "London SW1A"},
 	}
 }
 

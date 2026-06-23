@@ -23,7 +23,8 @@ CREATE TABLE IF NOT EXISTS features(
   importance REAL NOT NULL,
   country    TEXT,
   locality   TEXT,
-  alt        TEXT
+  alt        TEXT,
+  wikidata   TEXT
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS features_fts USING fts5(
   name, alt, locality, country,
@@ -42,13 +43,13 @@ func InsertFeatures(db *sql.DB, feats []Feature) error {
 		return err
 	}
 	defer tx.Rollback()
-	stmt, err := tx.Prepare(`INSERT INTO features(name,type,lat,lon,importance,country,locality,alt) VALUES(?,?,?,?,?,?,?,?)`)
+	stmt, err := tx.Prepare(`INSERT INTO features(name,type,lat,lon,importance,country,locality,alt,wikidata) VALUES(?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 	for _, f := range feats {
-		if _, err := stmt.Exec(f.Name, f.Type, f.Lat, f.Lon, f.Importance, f.Country, f.Locality, f.Alt); err != nil {
+		if _, err := stmt.Exec(f.Name, f.Type, f.Lat, f.Lon, f.Importance, f.Country, f.Locality, f.Alt, f.Wikidata); err != nil {
 			return err
 		}
 	}

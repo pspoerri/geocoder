@@ -9,6 +9,7 @@ func build(args []string) {
 	fs := flag.NewFlagSet("build", flag.ExitOnError)
 	in := fs.String("in", "", "located OSM .pbf (after `osmium add-locations-to-ways`)")
 	out := fs.String("out", "geocoder.sqlite", "output index file")
+	imp := fs.String("importance", "", "optional Nominatim wikimedia-importance.csv.gz for prominence ranking")
 	fs.Parse(args)
 	if *in == "" {
 		log.Fatal("build: -in <located.osm.pbf> is required")
@@ -46,6 +47,19 @@ func build(args []string) {
 		log.Fatalf("extract: %v", err)
 	}
 	flush()
+	if *imp != "" {
+		log.Printf("loading prominence from %s ...", *imp)
+		if err := LoadWikidataImportance(db, *imp); err != nil {
+			log.Fatalf("load importance: %v", err)
+		}
+		if err := ApplyImportance(db); err != nil {
+			log.Fatalf("apply importance: %v", err)
+		}
+	}
+	log.Printf("filling country from nearby tagged features ...")
+	if err := fillCountry(db); err != nil {
+		log.Fatalf("fill country: %v", err)
+	}
 	if err := PopulateFTS(db); err != nil {
 		log.Fatalf("populate fts: %v", err)
 	}

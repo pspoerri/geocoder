@@ -35,8 +35,9 @@ func classify(tags map[string]string) string {
 	return ""
 }
 
-// importance is a heuristic rank in roughly [0, 1.4].
-// ponytail: heuristic; Nominatim-grade Wikipedia importance is the upgrade.
+// importance is a heuristic rank in roughly [0, 1.4]. It's the floor: when a
+// feature carries a Wikidata QID and `-importance` is supplied at build, this
+// is lifted to the real Wikidata prominence by ApplyImportance.
 func importance(typ string, population int, hasWikidata bool) float64 {
 	base := map[string]float64{
 		"country": 1.0, "state": 0.9, "region": 0.85, "province": 0.85,
@@ -82,7 +83,7 @@ func nodeFeature(n *osm.Node) (Feature, bool) {
 		Name: name, Type: typ, Lat: n.Lat, Lon: n.Lon,
 		Importance: importance(typ, atoi(tags["population"]), tags["wikidata"] != ""),
 		Country:    tags["addr:country"], Locality: tags["addr:city"],
-		Alt: altNames(tags, name),
+		Alt: altNames(tags, name), Wikidata: tags["wikidata"],
 	}, true
 }
 
@@ -104,7 +105,7 @@ func wayFeature(w *osm.Way) (Feature, bool) {
 		Name: name, Type: typ, Lat: lat, Lon: lon,
 		Importance: importance(typ, atoi(tags["population"]), tags["wikidata"] != ""),
 		Country:    tags["addr:country"], Locality: tags["addr:city"],
-		Alt: altNames(tags, name),
+		Alt: altNames(tags, name), Wikidata: tags["wikidata"],
 	}, true
 }
 
@@ -161,7 +162,10 @@ func isSettlement(typ string) bool {
 type placePoint struct {
 	name     string
 	lat, lon float64
+	city     bool // place=city|town — the label a user is likely to type
 }
+
+func isCity(typ string) bool { return typ == "city" || typ == "town" }
 
 // placeGrid is a coarse spatial bucket of settlement names, used to label a
 // street with its nearest town when the street itself has no addr:city.
@@ -174,20 +178,23 @@ func newPlaceGrid(cell float64) *placeGrid {
 	return &placeGrid{cell: cell, m: make(map[[2]int][]placePoint)}
 }
 
-func (g *placeGrid) add(name string, lat, lon float64) {
+func (g *placeGrid) add(name string, lat, lon float64, city bool) {
 	k := [2]int{int(math.Floor(lon / g.cell)), int(math.Floor(lat / g.cell))}
-	g.m[k] = append(g.m[k], placePoint{name, lat, lon})
+	g.m[k] = append(g.m[k], placePoint{name, lat, lon, city})
 }
 
 // nearest scans grid rings outward, returning the closest settlement name
-// (one ring past the first hit, for accuracy). Empty if none within ~30 cells.
-// ponytail: ~one-cell slop is fine for a locality label; exact NN if it shows.
-func (g *placeGrid) nearest(lat, lon float64) string {
+// (one ring past the first hit, for accuracy) plus the closest city/town seen
+// within those same rings. The city is for search context: a dense address
+// (e.g. 10 Downing Street) whose nearest place is a borough still matches a
+// "london" query. Names empty if none within ~30 cells.
+// ponytail: city is best-effort from rings already scanned (no extra rings, so
+// no build-cost hit); a sprawl address far from any city node just gets none.
+func (g *placeGrid) nearest(lat, lon float64) (name, city string) {
 	cx := int(math.Floor(lon / g.cell))
 	cy := int(math.Floor(lat / g.cell))
 	cosLat := math.Cos(lat * math.Pi / 180)
-	best := ""
-	bestD := math.MaxFloat64
+	bestD, bestCityD := math.MaxFloat64, math.MaxFloat64
 	firstHit := -1
 	for r := 0; r <= 30; r++ {
 		for dx := -r; dx <= r; dx++ {
@@ -198,13 +205,17 @@ func (g *placeGrid) nearest(lat, lon float64) string {
 				for _, p := range g.m[[2]int{cx + dx, cy + dy}] {
 					dLat := p.lat - lat
 					dLon := (p.lon - lon) * cosLat
-					if d := dLat*dLat + dLon*dLon; d < bestD {
-						bestD, best = d, p.name
+					d := dLat*dLat + dLon*dLon
+					if d < bestD {
+						bestD, name = d, p.name
+					}
+					if p.city && d < bestCityD {
+						bestCityD, city = d, p.name
 					}
 				}
 			}
 		}
-		if best != "" {
+		if name != "" {
 			if firstHit < 0 {
 				firstHit = r
 			}
@@ -213,7 +224,19 @@ func (g *placeGrid) nearest(lat, lon float64) string {
 			}
 		}
 	}
-	return best
+	return name, city
+}
+
+// addCity appends a city label to alt (the searchable-but-unshown column) when
+// it differs from the displayed locality, so a big-city query token matches.
+func addCity(alt, city, loc string) string {
+	if city == "" || city == loc {
+		return alt
+	}
+	if alt == "" {
+		return city
+	}
+	return alt + " " + city
 }
 
 func absi(x int) int {
@@ -243,7 +266,7 @@ func extract(path string, emit func(Feature)) error {
 			tags := o.TagMap()
 			if feat, ok := nodeFeature(o); ok {
 				if isSettlement(feat.Type) {
-					grid.add(feat.Name, feat.Lat, feat.Lon)
+					grid.add(feat.Name, feat.Lat, feat.Lon, isCity(feat.Type))
 				}
 				emit(feat)
 			}
@@ -257,14 +280,18 @@ func extract(path string, emit func(Feature)) error {
 			lat, lon, hasGeom := centroid(o)
 			if feat, ok := wayFeature(o); ok {
 				if feat.Locality == "" {
-					feat.Locality = grid.nearest(feat.Lat, feat.Lon)
+					loc, city := grid.nearest(feat.Lat, feat.Lon)
+					feat.Locality = loc
+					feat.Alt = addCity(feat.Alt, city, loc)
 				}
 				emit(feat)
 			}
 			if hasGeom {
 				if a, ok := addressFeature(tags, lat, lon); ok {
 					if a.Locality == "" {
-						a.Locality = grid.nearest(lat, lon)
+						loc, city := grid.nearest(lat, lon)
+						a.Locality = loc
+						a.Alt = addCity(a.Alt, city, loc)
 					}
 					emit(a)
 				}

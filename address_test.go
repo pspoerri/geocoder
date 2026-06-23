@@ -48,3 +48,23 @@ func TestSearchAddress(t *testing.T) {
 		t.Fatalf("postcode query = %+v, want the 8001 address", res)
 	}
 }
+
+// A "<address> <big city>" query matches even though the address's displayed
+// locality is a borough — the nearest city ("London") was folded into alt at
+// build time (see addCity / placeGrid.nearest).
+func TestSearchAddressNearestCity(t *testing.T) {
+	path := newTestIndex(t)
+	db, err := OpenIndex(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	res, err := Search(db, "10 downing street london", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) == 0 || res[0].Name != "Downing Street 10" {
+		t.Fatalf("london address query = %+v, want Downing Street 10", res)
+	}
+}

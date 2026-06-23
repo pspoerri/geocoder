@@ -11,5 +11,6 @@ type Feature struct {
 	Country    string  `json:"country,omitempty"`
 	Locality   string  `json:"locality,omitempty"`
 	Alt        string  `json:"-"` // alternate names (name:en, int_name); searched, not shown
+	Wikidata   string  `json:"-"` // Wikidata QID (e.g. Q243); joins prominence at build, not shown
 	Timezone   string  `json:"timezone,omitempty"`
 }

@@ -60,15 +60,31 @@ func TestReversePrefersPlaceOverPOI(t *testing.T) {
 
 func TestPlaceGridNearest(t *testing.T) {
 	g := newPlaceGrid(0.1)
-	g.add("Zürich", 47.37, 8.54)
-	g.add("Bern", 46.95, 7.45)
-	if got := g.nearest(47.371, 8.541); got != "Zürich" {
+	g.add("Zürich", 47.37, 8.54, true)
+	g.add("Bern", 46.95, 7.45, true)
+	if got, _ := g.nearest(47.371, 8.541); got != "Zürich" {
 		t.Fatalf("nearest = %q, want Zürich", got)
 	}
-	if got := g.nearest(46.95, 7.44); got != "Bern" {
+	if got, _ := g.nearest(46.95, 7.44); got != "Bern" {
 		t.Fatalf("nearest = %q, want Bern", got)
 	}
-	if got := g.nearest(0, 0); got != "" {
+	if got, _ := g.nearest(0, 0); got != "" {
 		t.Fatalf("nearest in empty area = %q, want empty", got)
+	}
+}
+
+// nearest also surfaces the nearest city/town, even when a smaller settlement
+// (a borough) is the closest place — so "10 downing street london" can match
+// "London" though the displayed locality is the nearer suburb.
+func TestPlaceGridNearestCity(t *testing.T) {
+	g := newPlaceGrid(0.1)
+	g.add("London", 51.5074, -0.1278, true)       // place=city
+	g.add("Westminster", 51.5030, -0.1280, false) // borough, closer to Downing St
+	loc, city := g.nearest(51.5034, -0.1276)
+	if loc != "Westminster" {
+		t.Fatalf("nearest place = %q, want the closer Westminster", loc)
+	}
+	if city != "London" {
+		t.Fatalf("nearest city = %q, want London", city)
 	}
 }
