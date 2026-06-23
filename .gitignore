@@ -1,5 +1,6 @@
 *.pbf
 *.sqlite
 *.db
+*.log
 /geocoder
 /data/

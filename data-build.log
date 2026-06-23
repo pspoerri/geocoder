@@ -1,9 +1,0 @@
-[2026-06-23 06:24:09] planet present ( 87G), skipping download
-[2026-06-23 06:24:09] tags-filter -> ./data/filtered.osm.pbf
-[2026-06-23 06:32:52] filtered done ( 27G)
-[2026-06-23 06:32:52] add-locations-to-ways -> ./data/located.osm.pbf
-[2026-06-23 06:44:37] located done ( 23G)
-[2026-06-23 06:44:37] building index -> ./data/geocoder.sqlite
-2026/06/23 08:19:07 indexed 242687728 features into ./data/geocoder.sqlite.part
-[2026-06-23 08:19:07] DONE -> ./data/geocoder.sqlite ( 39G)
-[2026-06-23 08:19:07] you can now reclaim space: rm ./data/planet-latest.osm.pbf ./data/filtered.osm.pbf ./data/located.osm.pbf
