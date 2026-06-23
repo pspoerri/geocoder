@@ -11,6 +11,8 @@ FILTERED="$DATA/filtered.osm.pbf"
 LOCATED="$DATA/located.osm.pbf"
 INDEX="${INDEX:-$DATA/geocoder.sqlite}"
 URL="${URL:-https://planet.openstreetmap.org/pbf/planet-latest.osm.pbf}"
+IMPORTANCE="$DATA/wikimedia-importance.csv.gz"
+IMPORTANCE_URL="${IMPORTANCE_URL:-https://nominatim.org/data/wikimedia-importance.csv.gz}"
 
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*"; }
 
@@ -60,10 +62,30 @@ else
 	log "located done ($(du -h "$LOCATED" | cut -f1))"
 fi
 
+# --- Stage 3b: prominence table (Wikidata importance, ~400MB, resumable) ---
+# Optional: if the download fails the build still runs with flat heuristics.
+if [ -f "$IMPORTANCE" ]; then
+	log "importance present, skipping"
+else
+	log "downloading Wikidata importance from $IMPORTANCE_URL ..."
+	if curl -L --fail --retry 5 --retry-delay 10 -C - -o "$IMPORTANCE.part" "$IMPORTANCE_URL"; then
+		mv "$IMPORTANCE.part" "$IMPORTANCE"
+		log "importance done ($(du -h "$IMPORTANCE" | cut -f1))"
+	else
+		log "importance download failed -- building without prominence ranking"
+		rm -f "$IMPORTANCE.part"
+	fi
+fi
+
 # --- Stage 4: build the SQLite/FTS5 index ---
 log "building index -> $INDEX"
 go build -o geocoder .
-./geocoder build -in "$LOCATED" -out "$INDEX.part"
+IMP_FLAG=()
+[ -f "$IMPORTANCE" ] && IMP_FLAG=(-importance "$IMPORTANCE")
+# ${IMP_FLAG[@]+...} guard: bash 3.2 (macOS default) treats an empty array as
+# unbound under `set -u`, so the bare "${IMP_FLAG[@]}" aborts when there's no
+# importance file. The +-expansion yields nothing when unset, the args when set.
+./geocoder build -in "$LOCATED" -out "$INDEX.part" ${IMP_FLAG[@]+"${IMP_FLAG[@]}"}
 mv "$INDEX.part" "$INDEX"
 log "DONE -> $INDEX ($(du -h "$INDEX" | cut -f1))"
 log "you can now reclaim space: rm $PLANET $FILTERED $LOCATED"
