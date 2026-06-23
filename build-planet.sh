@@ -42,7 +42,8 @@ else
 		nw/place \
 		w/highway=motorway,trunk,primary,secondary,tertiary,residential,unclassified,living_street,pedestrian,road \
 		nw/amenity nw/shop nw/tourism nw/leisure nw/historic nw/office nw/railway nw/aeroway \
-		nw/natural=peak
+		nw/natural=peak \
+		nw/addr:housenumber
 	mv "$FILTERED.part" "$FILTERED"
 	log "filtered done ($(du -h "$FILTERED" | cut -f1))"
 fi

@@ -1,0 +1,50 @@
+package main
+
+import "testing"
+
+func TestAddressFeature(t *testing.T) {
+	tags := map[string]string{
+		"addr:housenumber": "12", "addr:street": "Bahnhofstrasse",
+		"addr:city": "Zürich", "addr:postcode": "8001",
+	}
+	f, ok := addressFeature(tags, 47.37, 8.54)
+	if !ok || f.Type != "address" || f.Name != "Bahnhofstrasse 12" {
+		t.Fatalf("addressFeature = %+v, ok=%v", f, ok)
+	}
+	if f.Locality != "Zürich" || f.Alt != "8001" {
+		t.Fatalf("locality/postcode wrong: %+v", f)
+	}
+	// A house number with no street is not an address.
+	if _, ok := addressFeature(map[string]string{"addr:housenumber": "5"}, 0, 0); ok {
+		t.Fatal("should skip when addr:street is missing")
+	}
+}
+
+func TestSearchAddress(t *testing.T) {
+	path := newTestIndex(t)
+	db, err := OpenIndex(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	// Full address query: the address has all three tokens; the bare street
+	// lacks "12", so AND-matching makes the address win.
+	res, err := Search(db, "bahnhofstrasse 12 zürich", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) == 0 || res[0].Type != "address" || res[0].Name != "Bahnhofstrasse 12" {
+		t.Fatalf("address query = %+v, want Bahnhofstrasse 12", res)
+	}
+
+	// Postcode is searchable via the alt column (alt isn't returned in results,
+	// so matching the row by name is the proof the postcode token hit).
+	res, err = Search(db, "8001", 5)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) == 0 || res[0].Name != "Bahnhofstrasse 12" {
+		t.Fatalf("postcode query = %+v, want the 8001 address", res)
+	}
+}

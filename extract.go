@@ -108,6 +108,27 @@ func wayFeature(w *osm.Way) (Feature, bool) {
 	}, true
 }
 
+// addressFeature emits an explicit OSM address point (addr:housenumber +
+// addr:street) as a searchable "address" row, e.g. "Bahnhofstrasse 12". The
+// postcode goes in Alt so it matches too. ponytail: explicit points only — no
+// addr:interpolation expansion, which is a separate, fiddlier job.
+func addressFeature(tags map[string]string, lat, lon float64) (Feature, bool) {
+	num := tags["addr:housenumber"]
+	street := tags["addr:street"]
+	if num == "" || street == "" {
+		return Feature{}, false
+	}
+	return Feature{
+		Name: street + " " + num,
+		Type: "address",
+		Lat:  lat, Lon: lon,
+		Importance: 0.1, // below street (0.18); exact matches still win via token AND
+		Country:    tags["addr:country"],
+		Locality:   tags["addr:city"],
+		Alt:        tags["addr:postcode"],
+	}, true
+}
+
 // centroid averages the way's node coords. Requires the PBF to carry node
 // locations on ways (produced by `osmium add-locations-to-ways`).
 // ponytail: mean of node coords, good enough for a point geocoder; a true
@@ -219,18 +240,34 @@ func extract(path string, emit func(Feature)) error {
 	for scanner.Scan() {
 		switch o := scanner.Object().(type) {
 		case *osm.Node:
+			tags := o.TagMap()
 			if feat, ok := nodeFeature(o); ok {
 				if isSettlement(feat.Type) {
 					grid.add(feat.Name, feat.Lat, feat.Lon)
 				}
 				emit(feat)
 			}
+			// Node addresses keep addr:city only (the grid isn't complete yet
+			// while nodes are still streaming).
+			if a, ok := addressFeature(tags, o.Lat, o.Lon); ok {
+				emit(a)
+			}
 		case *osm.Way:
+			tags := o.TagMap()
+			lat, lon, hasGeom := centroid(o)
 			if feat, ok := wayFeature(o); ok {
 				if feat.Locality == "" {
 					feat.Locality = grid.nearest(feat.Lat, feat.Lon)
 				}
 				emit(feat)
+			}
+			if hasGeom {
+				if a, ok := addressFeature(tags, lat, lon); ok {
+					if a.Locality == "" {
+						a.Locality = grid.nearest(lat, lon)
+					}
+					emit(a)
+				}
 			}
 		}
 	}
