@@ -32,10 +32,18 @@ osmium tags-filter planet.osm.pbf \
 # 2. Put node coordinates onto ways (needed for street/POI-way centroids).
 osmium add-locations-to-ways filtered.osm.pbf -o located.osm.pbf
 
-# 3. Build the SQLite index.
+# 3. (optional) Wikidata prominence, so the real Eiffel Tower outranks replicas.
+curl -L -o wikimedia-importance.csv.gz \
+  https://nominatim.org/data/wikimedia-importance.csv.gz
+
+# 4. Build the SQLite index.
 go build -o geocoder .
-./geocoder build -in located.osm.pbf -out geocoder.sqlite
+./geocoder build -in located.osm.pbf -out geocoder.sqlite \
+  -importance wikimedia-importance.csv.gz   # omit to use flat heuristics
 ```
+
+`build-planet.sh` does steps 1–4 (download included) resumably for the whole
+planet.
 
 The osmium filter list is tunable — widen the `nw/...` tags to index more POI
 categories, or drop `w/highway` to shed street-level rows if the index trends
