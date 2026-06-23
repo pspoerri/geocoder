@@ -6,6 +6,10 @@ func TestFtsQuery(t *testing.T) {
 	if got := ftsQuery("zurich bahnhofstr"); got != `"zurich"* "bahnhofstr"*` {
 		t.Fatalf("ftsQuery = %q", got)
 	}
+	// House numbers match exactly (no trailing *), words still prefix-match.
+	if got := ftsQuery("bahnhofstrasse 12"); got != `"bahnhofstrasse"* "12"` {
+		t.Fatalf("ftsQuery numeric = %q", got)
+	}
 	if got := ftsQuery("   "); got != "" {
 		t.Fatalf("empty query should yield empty MATCH, got %q", got)
 	}

@@ -86,9 +86,26 @@ func ftsQuery(q string) string {
 		}
 		b.WriteByte('"')
 		b.WriteString(strings.ReplaceAll(tok, `"`, `""`))
-		b.WriteString(`"*`)
+		b.WriteByte('"')
+		// Prefix-match words (autocomplete-ish); match house numbers and
+		// postcodes exactly, so "1" doesn't also hit "18".
+		if !isNumeric(tok) {
+			b.WriteByte('*')
+		}
 	}
 	return b.String()
+}
+
+func isNumeric(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
 }
 
 func Search(db *sql.DB, q string, limit int) ([]Feature, error) {
