@@ -2,11 +2,13 @@ package main
 
 import (
 	"database/sql"
+	_ "embed"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"log"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 
@@ -15,6 +17,9 @@ import (
 
 // finder is set once at startup; lookups are concurrency-safe reads.
 var finder tzf.F
+
+//go:embed index.html
+var indexHTML []byte
 
 func serve(args []string) {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
@@ -33,12 +38,62 @@ func serve(args []string) {
 		log.Fatalf("open index %s: %v", *indexPath, err)
 	}
 
+	http.HandleFunc("/", indexHandler)
 	http.HandleFunc("/timezone", timezoneHandler)
 	http.HandleFunc("/search", searchHandler(db))
 	http.HandleFunc("/reverse", reverseHandler(db))
 
 	log.Printf("listening on %s", *addr)
-	log.Fatal(http.ListenAndServe(*addr, nil))
+	log.Fatal(http.ListenAndServe(*addr, cors(http.DefaultServeMux)))
+}
+
+// indexHandler serves the debug page at "/" (the catch-all pattern), 404 for
+// any other unmatched path.
+func indexHandler(w http.ResponseWriter, r *http.Request) {
+	if r.URL.Path != "/" {
+		http.NotFound(w, r)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Write(indexHTML)
+}
+
+// corsHosts are the apex domains whose subdomains (and apex) may call the API;
+// localhost is allowed on any port for local dev.
+var corsHosts = []string{"rsp.li", "pascalspoerri.ch", "spoerri.dev"}
+
+func allowedOrigin(origin string) bool {
+	u, err := url.Parse(origin)
+	if err != nil || u.Hostname() == "" {
+		return false
+	}
+	host := u.Hostname()
+	if host == "localhost" {
+		return true
+	}
+	for _, d := range corsHosts {
+		if host == d || strings.HasSuffix(host, "."+d) {
+			return true
+		}
+	}
+	return false
+}
+
+// cors reflects an allowed Origin and answers preflight. The API is GET-only.
+func cors(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if o := r.Header.Get("Origin"); allowedOrigin(o) {
+			w.Header().Set("Access-Control-Allow-Origin", o)
+			w.Header().Set("Vary", "Origin")
+			w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
+			w.Header().Set("Access-Control-Allow-Headers", "*")
+		}
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func searchHandler(db *sql.DB) http.HandlerFunc {

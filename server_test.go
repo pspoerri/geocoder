@@ -32,6 +32,40 @@ func TestTimezoneHandler(t *testing.T) {
 	}
 }
 
+func TestIndexHandler(t *testing.T) {
+	w := httptest.NewRecorder()
+	indexHandler(w, httptest.NewRequest(http.MethodGet, "/", nil))
+	if w.Code != http.StatusOK || w.Body.Len() == 0 {
+		t.Fatalf("GET / = %d, len=%d, want 200 with body", w.Code, w.Body.Len())
+	}
+	w = httptest.NewRecorder()
+	indexHandler(w, httptest.NewRequest(http.MethodGet, "/nope", nil))
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("GET /nope = %d, want 404", w.Code)
+	}
+}
+
+func TestAllowedOrigin(t *testing.T) {
+	ok := []string{
+		"https://app.rsp.li", "https://rsp.li", "https://a.b.pascalspoerri.ch",
+		"https://x.spoerri.dev", "http://localhost:3000", "http://localhost",
+	}
+	bad := []string{
+		"", "null", "https://evil.com", "https://rsp.li.evil.com",
+		"https://notrsp.li", "https://spoerri.dev.attacker.com",
+	}
+	for _, o := range ok {
+		if !allowedOrigin(o) {
+			t.Errorf("allowedOrigin(%q) = false, want true", o)
+		}
+	}
+	for _, o := range bad {
+		if allowedOrigin(o) {
+			t.Errorf("allowedOrigin(%q) = true, want false", o)
+		}
+	}
+}
+
 func TestLatlonRejectsGarbage(t *testing.T) {
 	req := httptest.NewRequest(http.MethodGet, "/timezone?lat=abc&lon=8.54", nil)
 	if _, _, err := latlon(req); err == nil {

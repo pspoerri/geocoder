@@ -1,0 +1,99 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>geocoder debug</title>
+<style>
+  :root { font: 14px/1.5 system-ui, -apple-system, sans-serif; color: #222; }
+  body { margin: 2rem auto; max-width: 960px; padding: 0 1rem; }
+  h1 { font-size: 1.15rem; margin: 0 0 1rem; }
+  fieldset { border: 1px solid #ddd; border-radius: 8px; margin: 0 0 1.2rem; padding: .8rem 1rem 1rem; }
+  legend { padding: 0 .4rem; color: #666; font-family: ui-monospace, monospace; }
+  input { font: inherit; padding: .35rem .5rem; border: 1px solid #ccc; border-radius: 5px; }
+  input[type=text] { width: 24rem; max-width: 100%; }
+  button { font: inherit; padding: .35rem .9rem; border: 1px solid #888; border-radius: 5px; background: #fafafa; cursor: pointer; }
+  button:hover { background: #f0f0f0; }
+  table { border-collapse: collapse; width: 100%; margin-top: .8rem; font-size: 13px; }
+  th, td { text-align: left; padding: .3rem .5rem; border-bottom: 1px solid #eee; white-space: nowrap; }
+  th { color: #666; font-weight: 600; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  a { color: #06c; cursor: pointer; text-decoration: none; }
+  a:hover { text-decoration: underline; }
+  .err { color: #b00; font-family: ui-monospace, monospace; }
+  .hint { color: #999; font-size: 12px; }
+</style>
+</head>
+<body>
+<h1>geocoder debug</h1>
+
+<fieldset>
+  <legend>/search</legend>
+  <form id="searchForm">
+    <input type="text" id="q" placeholder="eiffel tower" autofocus>
+    <input type="number" id="limit" value="10" min="1" max="50" style="width:4rem" title="limit">
+    <button>search</button>
+  </form>
+  <div id="searchOut"></div>
+  <p class="hint">Click a result's lat to reverse-geocode it.</p>
+</fieldset>
+
+<fieldset>
+  <legend>/reverse</legend>
+  <form id="revForm">
+    <input type="text" id="latlon" placeholder="48.8584, 2.2945" style="width:16rem">
+    <button>reverse</button>
+  </form>
+  <div id="revOut"></div>
+</fieldset>
+
+<script>
+const $ = s => document.querySelector(s);
+const COLS = ['name','type','importance','lat','lon','country','locality','timezone'];
+
+function table(rows) {
+  if (!rows || !rows.length) return '<p>no results</p>';
+  const head = COLS.map(c => `<th>${c}</th>`).join('');
+  const body = rows.map(r => '<tr>' + COLS.map(c => {
+    const num = c === 'importance' || c === 'lat' || c === 'lon';
+    let v = r[c] ?? '';
+    if (c === 'importance' && v !== '') v = (+v).toFixed(3);
+    if (c === 'lat') return `<td class="num"><a onclick="reverse(${r.lat},${r.lon})">${v}</a></td>`;
+    return `<td class="${num ? 'num' : ''}">${v}</td>`;
+  }).join('') + '</tr>').join('');
+  return `<table><thead><tr>${head}</tr></thead><tbody>${body}</tbody></table>`;
+}
+
+async function getJSON(url) {
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`${res.status} ${(await res.text()).trim()}`);
+  return res.json();
+}
+
+$('#searchForm').onsubmit = async e => {
+  e.preventDefault();
+  const out = $('#searchOut'), q = $('#q').value.trim();
+  if (!q) return;
+  out.textContent = '…';
+  try {
+    out.innerHTML = table(await getJSON(`/search?q=${encodeURIComponent(q)}&limit=${$('#limit').value}`));
+  } catch (err) { out.innerHTML = `<p class="err">${err.message}</p>`; }
+};
+
+$('#revForm').onsubmit = e => {
+  e.preventDefault();
+  const p = $('#latlon').value.split(/[ ,]+/).map(Number);
+  if (p.length === 2 && p.every(isFinite)) reverse(p[0], p[1]);
+};
+
+async function reverse(lat, lon) {
+  const out = $('#revOut');
+  $('#latlon').value = `${lat}, ${lon}`;
+  out.textContent = '…';
+  try {
+    out.innerHTML = table([await getJSON(`/reverse?lat=${lat}&lon=${lon}`)]); // /reverse already includes timezone
+  } catch (err) { out.innerHTML = `<p class="err">${err.message}</p>`; }
+}
+</script>
+</body>
+</html>
