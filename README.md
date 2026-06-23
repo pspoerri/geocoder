@@ -8,10 +8,13 @@ deps, no cgo.
 - `GET /reverse?lat=&lon=` → nearest named feature `{name,type,lat,lon,...,timezone}`
 - `GET /timezone?lat=&lon=` → `{timezone}`
 
-Place + POI + street granularity (no house numbers). Reverse returns the
-nearest named feature (via an R*Tree); admin-polygon containment ("which
-city/country contains this point"), PMTiles/map rendering, and house numbers
-are deliberately out of scope — see `docs/superpowers/specs/`.
+Place + POI + street + **address** granularity. Addresses are explicit OSM
+points (`addr:housenumber` + `addr:street`); house numbers and postcodes match
+exactly, e.g. `?q=bahnhofstrasse 1 zürich`. Reverse returns the nearest feature
+(via an R*Tree), preferring places/streets/addresses over micro-POIs.
+Out of scope: address interpolation (implied number ranges), admin-polygon
+containment ("which city contains this point"), and PMTiles/map rendering —
+see `docs/superpowers/specs/`.
 
 ## Build the index
 
@@ -43,7 +46,7 @@ over budget.
 ```bash
 ./geocoder serve -index geocoder.sqlite -addr :8080
 
-curl 'localhost:8080/search?q=zurich+bahnhofstrasse&limit=5'
+curl 'localhost:8080/search?q=bahnhofstrasse+1+zürich&limit=5'
 curl 'localhost:8080/reverse?lat=47.37&lon=8.54'
 curl 'localhost:8080/timezone?lat=47.37&lon=8.54'
 ```
