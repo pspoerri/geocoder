@@ -4,6 +4,7 @@ import (
 	"context"
 	"math"
 	"os"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -68,16 +69,35 @@ func importance(typ string, population int, hasWikidata bool) float64 {
 
 func atoi(s string) int { n, _ := strconv.Atoi(s); return n }
 
-// altNames gathers searchable alternate names (English + international) so a
-// query like "tokyo" can find a feature whose primary name is "東京都".
-func altNames(tags map[string]string, primary string) string {
+// langKey matches name:<lang> language tags (name:en, name:de, name:zh-Hant,
+// name:ja_kana) while rejecting OSM's non-language name:* subkeys (name:left,
+// name:right, name:prefix, name:etymology, name:etymology:wikidata). ponytail:
+// a shape heuristic, not the BCP-47 registry — a 2-3 letter head optionally
+// followed by script/region segments; tighten only if junk codes show up.
+var langKey = regexp.MustCompile(`^name:[a-z]{2,3}([_-][A-Za-z]+)*$`)
+
+// localizedNames gathers every name:<lang> tag into a map (lang -> value) and
+// also returns those values plus int_name joined for FTS, so a query like
+// "tokyo" or "tokio" finds a feature whose primary name is "東京都".
+func localizedNames(tags map[string]string, primary string) (map[string]string, string) {
+	var names map[string]string
 	var alts []string
-	for _, k := range []string{"name:en", "int_name"} {
-		if v := tags[k]; v != "" && v != primary {
+	for k, v := range tags {
+		if v == "" || !langKey.MatchString(k) {
+			continue
+		}
+		if names == nil {
+			names = make(map[string]string)
+		}
+		names[k[len("name:"):]] = v
+		if v != primary {
 			alts = append(alts, v)
 		}
 	}
-	return strings.Join(alts, " ")
+	if v := tags["int_name"]; v != "" && v != primary {
+		alts = append(alts, v)
+	}
+	return names, strings.Join(alts, " ")
 }
 
 func nodeFeature(n *osm.Node) (Feature, bool) {
@@ -90,11 +110,12 @@ func nodeFeature(n *osm.Node) (Feature, bool) {
 	if typ == "" {
 		return Feature{}, false
 	}
+	names, alt := localizedNames(tags, name)
 	return Feature{
-		Name: name, Type: typ, Lat: n.Lat, Lon: n.Lon,
+		Name: name, NameEn: names["en"], Names: names, Type: typ, Lat: n.Lat, Lon: n.Lon,
 		Importance: importance(typ, atoi(tags["population"]), tags["wikidata"] != ""),
 		Country:    tags["addr:country"], Locality: tags["addr:city"],
-		Alt: altNames(tags, name), Wikidata: tags["wikidata"],
+		Alt: alt, Wikidata: tags["wikidata"],
 	}, true
 }
 
@@ -112,11 +133,12 @@ func wayFeature(w *osm.Way) (Feature, bool) {
 	if !ok {
 		return Feature{}, false
 	}
+	names, alt := localizedNames(tags, name)
 	return Feature{
-		Name: name, Type: typ, Lat: lat, Lon: lon,
+		Name: name, NameEn: names["en"], Names: names, Type: typ, Lat: lat, Lon: lon,
 		Importance: importance(typ, atoi(tags["population"]), tags["wikidata"] != ""),
 		Country:    tags["addr:country"], Locality: tags["addr:city"],
-		Alt: altNames(tags, name), Wikidata: tags["wikidata"],
+		Alt: alt, Wikidata: tags["wikidata"],
 	}, true
 }
 

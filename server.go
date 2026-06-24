@@ -110,8 +110,10 @@ func searchHandler(db *sql.DB) http.HandlerFunc {
 			log.Printf("search %q: %v", q, err)
 			return
 		}
+		lang := r.URL.Query().Get("lang")
 		for i := range res {
 			res[i].Timezone = finder.GetTimezoneName(res[i].Lon, res[i].Lat)
+			localize(&res[i], lang)
 		}
 		writeJSON(w, res)
 	}
@@ -139,6 +141,7 @@ func reverseHandler(db *sql.DB) http.HandlerFunc {
 			return
 		}
 		f.Timezone = finder.GetTimezoneName(lon, lat) // timezone of the queried point
+		localize(f, r.URL.Query().Get("lang"))
 		writeJSON(w, f)
 	}
 }
@@ -171,6 +174,15 @@ func latlon(r *http.Request) (lat, lon float64, err error) {
 		return 0, 0, fmt.Errorf("lat/lon out of range")
 	}
 	return lat, lon, nil
+}
+
+// localize swaps the displayed name to the caller's language (?lang=xx) when
+// that name:<lang> exists, leaving the local name otherwise. names/name_en
+// still travel in the response, so a client can override the choice.
+func localize(f *Feature, lang string) {
+	if lang != "" && f.Names[lang] != "" {
+		f.Name = f.Names[lang]
+	}
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

@@ -2,6 +2,7 @@ package main
 
 import (
 	"database/sql"
+	"encoding/json"
 	"math"
 	"strings"
 
@@ -24,6 +25,7 @@ CREATE TABLE IF NOT EXISTS features(
   country    TEXT,
   locality   TEXT,
   alt        TEXT,
+  names      TEXT, -- JSON map of name:<lang> tags; "" when none
   wikidata   TEXT
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS features_fts USING fts5(
@@ -43,13 +45,18 @@ func InsertFeatures(db *sql.DB, feats []Feature) error {
 		return err
 	}
 	defer tx.Rollback()
-	stmt, err := tx.Prepare(`INSERT INTO features(name,type,lat,lon,importance,country,locality,alt,wikidata) VALUES(?,?,?,?,?,?,?,?,?)`)
+	stmt, err := tx.Prepare(`INSERT INTO features(name,type,lat,lon,importance,country,locality,alt,names,wikidata) VALUES(?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
 	defer stmt.Close()
 	for _, f := range feats {
-		if _, err := stmt.Exec(f.Name, f.Type, f.Lat, f.Lon, f.Importance, f.Country, f.Locality, f.Alt, f.Wikidata); err != nil {
+		var names string
+		if len(f.Names) > 0 {
+			b, _ := json.Marshal(f.Names)
+			names = string(b)
+		}
+		if _, err := stmt.Exec(f.Name, f.Type, f.Lat, f.Lon, f.Importance, f.Country, f.Locality, f.Alt, names, f.Wikidata); err != nil {
 			return err
 		}
 	}
@@ -109,6 +116,27 @@ func isNumeric(s string) bool {
 	return true
 }
 
+// rowScanner is satisfied by both *sql.Row and *sql.Rows.
+type rowScanner interface{ Scan(...any) error }
+
+// featureCols is the shared SELECT projection scanFeature expects.
+const featureCols = `f.name, f.type, f.lat, f.lon, f.importance, f.country, f.locality, f.names`
+
+// scanFeature reads a featureCols row, decoding the localized-name JSON and
+// deriving NameEn (== Names["en"]) so callers get both for free.
+func scanFeature(s rowScanner) (Feature, error) {
+	var f Feature
+	var names string
+	if err := s.Scan(&f.Name, &f.Type, &f.Lat, &f.Lon, &f.Importance, &f.Country, &f.Locality, &names); err != nil {
+		return f, err
+	}
+	if names != "" {
+		json.Unmarshal([]byte(names), &f.Names)
+		f.NameEn = f.Names["en"]
+	}
+	return f, nil
+}
+
 func Search(db *sql.DB, q string, limit int) ([]Feature, error) {
 	match := ftsQuery(q)
 	if match == "" {
@@ -118,7 +146,7 @@ func Search(db *sql.DB, q string, limit int) ([]Feature, error) {
 		limit = 10
 	}
 	rows, err := db.Query(`
-SELECT f.name, f.type, f.lat, f.lon, f.importance, f.country, f.locality
+SELECT `+featureCols+`
 FROM features_fts ft
 JOIN features f ON f.id = ft.rowid
 WHERE features_fts MATCH ?
@@ -130,8 +158,8 @@ LIMIT ?`, match, importanceWeight, limit)
 	defer rows.Close()
 	var out []Feature
 	for rows.Next() {
-		var f Feature
-		if err := rows.Scan(&f.Name, &f.Type, &f.Lat, &f.Lon, &f.Importance, &f.Country, &f.Locality); err != nil {
+		f, err := scanFeature(rows)
+		if err != nil {
 			return nil, err
 		}
 		out = append(out, f)
@@ -171,16 +199,16 @@ func nearestWithin(db *sql.DB, lat, lon, d float64) (*Feature, error) {
 	// scale; antimeridian wrap ignored.
 	cosLat := math.Cos(lat * math.Pi / 180)
 	k := cosLat * cosLat
-	var f Feature
-	err := db.QueryRow(`
-SELECT f.name, f.type, f.lat, f.lon, f.importance, f.country, f.locality
+	row := db.QueryRow(`
+SELECT `+featureCols+`
 FROM features_rtree r JOIN features f ON f.id = r.id
 WHERE r.minLat >= ? AND r.maxLat <= ? AND r.minLon >= ? AND r.maxLon <= ?
 ORDER BY (f.lat-?)*(f.lat-?) + (f.lon-?)*(f.lon-?)*? - ? * f.importance
 LIMIT 1`,
 		lat-d, lat+d, lon-d, lon+d,
 		lat, lat, lon, lon, k, reverseImportanceWeight,
-	).Scan(&f.Name, &f.Type, &f.Lat, &f.Lon, &f.Importance, &f.Country, &f.Locality)
+	)
+	f, err := scanFeature(row)
 	if err == sql.ErrNoRows {
 		return nil, nil
 	}

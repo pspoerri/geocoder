@@ -10,7 +10,7 @@ func sampleFeatures() []Feature {
 		{Name: "Zürich", Type: "city", Lat: 47.3769, Lon: 8.5417, Importance: 0.95, Country: "CH", Locality: "Zürich"},
 		{Name: "Bahnhofstrasse", Type: "street", Lat: 47.371, Lon: 8.539, Importance: 0.18, Country: "CH", Locality: "Zürich"},
 		{Name: "Zermatt", Type: "village", Lat: 46.0207, Lon: 7.7491, Importance: 0.5, Country: "CH", Locality: "Zermatt"},
-		{Name: "東京都", Type: "city", Lat: 35.68, Lon: 139.76, Importance: 1.2, Country: "JP", Alt: "Tokyo"},
+		{Name: "東京都", Type: "city", Lat: 35.68, Lon: 139.76, Importance: 1.2, Country: "JP", Alt: "Tokyo", Names: map[string]string{"en": "Tokyo", "de": "Tokio"}},
 		{Name: "Some Cafe", Type: "poi", Lat: 47.3771, Lon: 8.5421, Importance: 0.2, Country: "CH", Locality: "Zürich"},
 		{Name: "Bahnhofstrasse 12", Type: "address", Lat: 47.3705, Lon: 8.5385, Importance: 0.1, Country: "CH", Locality: "Zürich", Alt: "8001"},
 		// Locality is the borough (Westminster); "London" rides in alt via addCity.
@@ -55,5 +55,17 @@ func TestIndexRoundTrip(t *testing.T) {
 	}
 	if n == 0 {
 		t.Fatal("expected diacritics-folded match for 'zurich' against 'Zürich'")
+	}
+
+	// Localized names survive the JSON column roundtrip, and name_en is derived.
+	res, err := Search(db, "tokyo", 1)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) == 0 {
+		t.Fatal("no result for 'tokyo'")
+	}
+	if res[0].NameEn != "Tokyo" || res[0].Names["de"] != "Tokio" {
+		t.Fatalf("got name_en=%q names=%v, want Tokyo + de:Tokio", res[0].NameEn, res[0].Names)
 	}
 }
