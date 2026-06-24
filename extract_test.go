@@ -16,6 +16,16 @@ func TestClassify(t *testing.T) {
 		{map[string]string{"highway": "motorway_link"}, ""}, // link roads skipped
 		{map[string]string{"amenity": "cafe"}, "poi"},
 		{map[string]string{"natural": "peak"}, "poi"},
+		{map[string]string{"natural": "water"}, "poi"}, // named lake/reservoir
+		{map[string]string{"natural": "volcano"}, "poi"},
+		{map[string]string{"natural": "glacier"}, "poi"},
+		{map[string]string{"natural": "saddle"}, "poi"},
+		{map[string]string{"mountain_pass": "yes"}, "poi"},
+		{map[string]string{"waterway": "waterfall"}, "poi"},
+		{map[string]string{"waterway": "river"}, ""}, // linear water skipped
+		{map[string]string{"place": "island"}, "poi"},
+		{map[string]string{"place": "square"}, "poi"},
+		{map[string]string{"place": "sea"}, ""}, // oceans/seas not indexed
 		{map[string]string{"natural": "tree"}, ""},
 		{map[string]string{"barrier": "gate"}, ""},
 	}

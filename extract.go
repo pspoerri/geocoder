@@ -18,14 +18,25 @@ func classify(tags map[string]string) string {
 	case "country", "state", "region", "province", "city", "town",
 		"village", "hamlet", "suburb", "neighbourhood", "locality":
 		return tags["place"]
+	case "island", "islet", "square":
+		return "poi" // named, but not a settlement; nw/place already keeps these
 	}
 	switch tags["highway"] {
 	case "motorway", "trunk", "primary", "secondary", "tertiary",
 		"residential", "unclassified", "living_street", "pedestrian", "road":
 		return "street"
 	}
-	if tags["natural"] == "peak" {
+	// Named natural features: peaks/volcanoes (mountains), saddles (passes),
+	// glaciers, and water bodies (lakes, reservoirs).
+	// ponytail: water/glacier as ways only — the biggest lakes (Geneva,
+	// Constance) are OSM multipolygon relations the node/way extractor skips;
+	// relation assembly is the upgrade if those need to appear.
+	switch tags["natural"] {
+	case "peak", "volcano", "saddle", "glacier", "water":
 		return "poi"
+	}
+	if tags["mountain_pass"] == "yes" || tags["waterway"] == "waterfall" {
+		return "poi" // mountain passes (Furka, Gotthard) and named waterfalls
 	}
 	for _, k := range []string{"amenity", "shop", "tourism", "leisure", "historic", "office", "railway", "aeroway"} {
 		if tags[k] != "" {
