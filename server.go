@@ -174,6 +174,8 @@ func latlon(r *http.Request) (lat, lon float64, err error) {
 }
 
 func writeJSON(w http.ResponseWriter, v any) {
-	w.Header().Set("Content-Type", "application/json")
+	// charset=utf-8 so clients don't default to Latin-1 and render UTF-8 names
+	// (e.g. "Zürich") as mojibake ("ZÃ¼rich"). The bytes are already UTF-8.
+	w.Header().Set("Content-Type", "application/json; charset=utf-8")
 	json.NewEncoder(w).Encode(v)
 }

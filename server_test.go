@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +9,37 @@ import (
 
 	"github.com/ringsaturn/tzf"
 )
+
+func TestSearchHandlerUTF8(t *testing.T) {
+	var err error
+	finder, err = tzf.NewDefaultFinder()
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := OpenIndex(newTestIndex(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	w := httptest.NewRecorder()
+	searchHandler(db)(w, httptest.NewRequest(http.MethodGet, "/search?q=zurich", nil))
+
+	if ct := w.Header().Get("Content-Type"); ct != "application/json; charset=utf-8" {
+		t.Fatalf("Content-Type = %q, want application/json; charset=utf-8", ct)
+	}
+	// Body must carry the real UTF-8 ü (0xC3 0xBC), not \u-escaped or mojibake.
+	if !bytes.Contains(w.Body.Bytes(), []byte("Zürich")) {
+		t.Fatalf("body lacks UTF-8 'Zürich': %s", w.Body.String())
+	}
+	var got []Feature
+	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) == 0 || got[0].Name != "Zürich" {
+		t.Fatalf("first result = %+v, want name Zürich", got)
+	}
+}
 
 func TestTimezoneHandler(t *testing.T) {
 	var err error
