@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"path/filepath"
+	"testing"
+)
 
 func TestReverseNearest(t *testing.T) {
 	path := newTestIndex(t)
@@ -55,6 +58,38 @@ func TestReversePrefersPlaceOverPOI(t *testing.T) {
 	}
 	if f == nil || f.Type == "poi" {
 		t.Fatalf("got %+v, want a non-POI (place/street)", f)
+	}
+}
+
+// A prominent landmark (high importance) should win a reverse lookup even when
+// a mundane feature is a little closer — so reverse-searching the Eiffel Tower
+// returns the tower, not the street at its base.
+func TestReverseImportancePullsLandmark(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "lm.sqlite")
+	db, err := OpenIndex(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := CreateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := InsertFeatures(db, []Feature{
+		{Name: "Rue Random", Type: "street", Lat: 48.8580, Lon: 2.2940, Importance: 0.18},
+		{Name: "Eiffel Tower", Type: "poi", Lat: 48.8584, Lon: 2.2945, Importance: 1.0}, // ~60 m away
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := PopulateRtree(db); err != nil {
+		t.Fatal(err)
+	}
+	// Query sits exactly on the street; the tower is farther but far more prominent.
+	f, err := Reverse(db, 48.8580, 2.2940)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f == nil || f.Name != "Eiffel Tower" {
+		t.Fatalf("got %+v, want Eiffel Tower", f)
 	}
 }
 

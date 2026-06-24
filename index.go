@@ -156,6 +156,15 @@ func Reverse(db *sql.DB, lat, lon float64) (*Feature, error) {
 	return nil, nil
 }
 
+// reverseImportanceWeight gives prominent features a "pull" in reverse lookups:
+// the order key is dist² minus weight·importance, so a landmark (the Eiffel
+// Tower, a major peak or lake) wins over a mundane street a little closer,
+// while a low-importance POI does not. Replaces the old blanket POI demotion,
+// which hid every POI behind any nearby place/street.
+// ponytail: tuned by eye to ~a few hundred metres of pull for a top landmark;
+// expose as a flag if a real query-test set demands tuning.
+const reverseImportanceWeight = 1e-5
+
 func nearestWithin(db *sql.DB, lat, lon, d float64) (*Feature, error) {
 	// Longitude degrees shrink toward the poles; scale them by cos(lat) so the
 	// distance ordering is roughly metric. ponytail: planar, fine at this
@@ -167,10 +176,10 @@ func nearestWithin(db *sql.DB, lat, lon, d float64) (*Feature, error) {
 SELECT f.name, f.type, f.lat, f.lon, f.importance, f.country, f.locality
 FROM features_rtree r JOIN features f ON f.id = r.id
 WHERE r.minLat >= ? AND r.maxLat <= ? AND r.minLon >= ? AND r.maxLon <= ?
-ORDER BY (f.type = 'poi'), (f.lat-?)*(f.lat-?) + (f.lon-?)*(f.lon-?)*?
+ORDER BY (f.lat-?)*(f.lat-?) + (f.lon-?)*(f.lon-?)*? - ? * f.importance
 LIMIT 1`,
 		lat-d, lat+d, lon-d, lon+d,
-		lat, lat, lon, lon, k,
+		lat, lat, lon, lon, k, reverseImportanceWeight,
 	).Scan(&f.Name, &f.Type, &f.Lat, &f.Lon, &f.Importance, &f.Country, &f.Locality)
 	if err == sql.ErrNoRows {
 		return nil, nil
