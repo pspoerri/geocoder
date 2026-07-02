@@ -176,8 +176,13 @@ func Search(db *sql.DB, sq SearchQuery) ([]Feature, error) {
 	// towns named Paris, and "Säntis" (the peak) under "Santiso". This probe
 	// guarantees the most prominent exact-name match surfaces regardless of bm25.
 	// Best-effort: a malformed phrase must never break the main result.
+	// The probe over-fetches a fixed 20 rows, not the caller's limit: the phrase
+	// also matches names that merely contain the token ("Affoltern am Albis"),
+	// which can outrank the exact row and would otherwise crowd it out of a
+	// small limit before the fold-filter below runs.
+	// ponytail: 20 eyeballed; raise if a real query shows the exact row deeper.
 	fq := foldName(strings.TrimSpace(sq.Text))
-	exact, _ := searchRows(db, namePhrase(sq.Text), sq, limit, false)
+	exact, _ := searchRows(db, namePhrase(sq.Text), sq, 20, false)
 
 	out := make([]Feature, 0, limit)
 	seen := map[exactKey]bool{}

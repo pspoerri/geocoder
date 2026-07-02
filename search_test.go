@@ -126,6 +126,28 @@ func TestSearchExactNameBoost(t *testing.T) {
 	}
 }
 
+// The exact-name probe must survive higher-ranked names that merely contain
+// the query token — the Albis case: four "X am Albis" villages outrank the
+// ridge named exactly "Albis", and with a small limit they used to fill the
+// probe entirely, so the fold-filter dropped everything and no boost happened.
+func TestSearchExactNameBoostCrowdedProbe(t *testing.T) {
+	db := indexOf(t, []Feature{
+		{Name: "Affoltern am Albis", Type: "town", Lat: 47.28, Lon: 8.45, Importance: 0.86},
+		{Name: "Hausen am Albis", Type: "village", Lat: 47.24, Lon: 8.53, Importance: 0.69},
+		{Name: "Aeugst am Albis", Type: "village", Lat: 47.27, Lon: 8.49, Importance: 0.68},
+		{Name: "Kappel am Albis", Type: "village", Lat: 47.23, Lon: 8.53, Importance: 0.67},
+		{Name: "Albisrieden", Type: "suburb", Lat: 47.37, Lon: 8.48, Importance: 0.50},
+		{Name: "Albis", Type: "poi", Lat: 47.25, Lon: 8.54, Importance: 0.39},
+	})
+	res, err := Search(db, SearchQuery{Text: "albis", Limit: 1, Center: &[2]float64{8.5, 47.3}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) == 0 || res[0].Name != "Albis" {
+		t.Fatalf("top = %+v, want exact match Albis first", res)
+	}
+}
+
 // bbox hard-filters results to the box, dropping a same-name match outside it.
 func TestSearchBBoxFilter(t *testing.T) {
 	db := indexOf(t, []Feature{
