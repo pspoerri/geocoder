@@ -60,7 +60,7 @@ func TestBuildAndSearchMonaco(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := Search(db, "monaco", 5)
+	res, err := Search(db, SearchQuery{Text: "monaco", Limit: 5})
 	if err != nil {
 		t.Fatal(err)
 	}

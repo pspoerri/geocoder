@@ -1,6 +1,33 @@
 package main
 
-import "testing"
+import (
+	"database/sql"
+	"path/filepath"
+	"testing"
+)
+
+// indexOf builds a throwaway index from the given features for a single test.
+func indexOf(t *testing.T, feats []Feature) *sql.DB {
+	t.Helper()
+	db, err := OpenIndex(filepath.Join(t.TempDir(), "t.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	if err := CreateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := InsertFeatures(db, feats); err != nil {
+		t.Fatal(err)
+	}
+	if err := PopulateFTS(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := PopulateRtree(db); err != nil {
+		t.Fatal(err)
+	}
+	return db
+}
 
 func TestFtsQuery(t *testing.T) {
 	if got := ftsQuery("zurich bahnhofstr"); got != `"zurich"* "bahnhofstr"*` {
@@ -27,7 +54,7 @@ func TestSearchRanksCityOverStreet(t *testing.T) {
 	}
 	defer db.Close()
 
-	res, err := Search(db, "zurich", 5)
+	res, err := Search(db, SearchQuery{Text: "zurich", Limit: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -49,7 +76,7 @@ func TestSearchMultilingual(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	res, err := Search(db, "tokyo", 5)
+	res, err := Search(db, SearchQuery{Text: "tokyo", Limit: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,12 +95,92 @@ func TestSearchPrefixRecall(t *testing.T) {
 	}
 	defer db.Close()
 	for _, q := range []string{"zur", "zerm", "bahnhof"} {
-		res, err := Search(db, q, 5)
+		res, err := Search(db, SearchQuery{Text: q, Limit: 5})
 		if err != nil {
 			t.Fatal(err)
 		}
 		if len(res) == 0 {
 			t.Fatalf("expected prefix recall for %q", q)
 		}
+	}
+}
+
+// An exact (diacritic-folded) name match must beat higher-importance prefix
+// matches — the Säntis case: searching "santis" should surface the peak, not
+// the more "important" Santiso village / Santíssimo suburb that merely share the
+// prefix. Without boostExact this returns Santiso first.
+func TestSearchExactNameBoost(t *testing.T) {
+	db := indexOf(t, []Feature{
+		{Name: "Santiso", Type: "village", Lat: 42.8, Lon: -8.1, Importance: 0.70},
+		{Name: "Santíssimo", Type: "suburb", Lat: -22.9, Lon: -43.5, Importance: 0.60},
+		{Name: "Säntis", Type: "poi", Lat: 47.2494, Lon: 9.3432, Importance: 0.49},
+	})
+	for _, q := range []string{"santis", "säntis", "Säntis"} {
+		res, err := Search(db, SearchQuery{Text: q, Limit: 5})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res) == 0 || res[0].Name != "Säntis" {
+			t.Fatalf("query %q: top = %+v, want Säntis first", q, res)
+		}
+	}
+}
+
+// bbox hard-filters results to the box, dropping a same-name match outside it.
+func TestSearchBBoxFilter(t *testing.T) {
+	db := indexOf(t, []Feature{
+		{Name: "Central Park", Type: "poi", Lat: 47.0, Lon: 8.0, Importance: 0.3},
+		{Name: "Central Park", Type: "poi", Lat: 10.0, Lon: 100.0, Importance: 0.9}, // more important, far away
+	})
+	// Box around the Swiss one (minLon,minLat,maxLon,maxLat).
+	res, err := Search(db, SearchQuery{Text: "central park", Limit: 5, BBox: &[4]float64{7.5, 46.5, 8.5, 47.5}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) != 1 {
+		t.Fatalf("bbox should return only the in-box match, got %d", len(res))
+	}
+	if res[0].Lon < 7.5 || res[0].Lon > 8.5 {
+		t.Fatalf("result outside bbox: %+v", res[0])
+	}
+}
+
+// center proximity-biases ranking: between two equally-important same-name
+// cities, the one nearer the center sorts first.
+func TestSearchCenterProximity(t *testing.T) {
+	db := indexOf(t, []Feature{
+		{Name: "Springfield", Type: "city", Lat: 39.80, Lon: -89.64, Importance: 0.5}, // IL
+		{Name: "Springfield", Type: "city", Lat: 42.10, Lon: -72.59, Importance: 0.5}, // MA
+	})
+	cases := []struct {
+		center  [2]float64 // lon, lat
+		wantLon float64
+	}{
+		{[2]float64{-72.6, 42.1}, -72.59}, // near MA
+		{[2]float64{-89.6, 39.8}, -89.64}, // near IL
+	}
+	for _, c := range cases {
+		center := c.center
+		res, err := Search(db, SearchQuery{Text: "springfield", Limit: 2, Center: &center})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res) == 0 || res[0].Lon != c.wantLon {
+			t.Fatalf("center %v: top = %+v, want lon %v first", c.center, res, c.wantLon)
+		}
+	}
+}
+
+func TestSetPlaceName(t *testing.T) {
+	f := Feature{Name: "Säntis", Locality: "Hundwil", Country: "CH"}
+	f.setPlaceName()
+	if f.PlaceName != "Säntis, Hundwil, CH" {
+		t.Fatalf("place_name = %q", f.PlaceName)
+	}
+	// Locality repeating the name is dropped.
+	g := Feature{Name: "Zürich", Locality: "Zürich", Country: "CH"}
+	g.setPlaceName()
+	if g.PlaceName != "Zürich, CH" {
+		t.Fatalf("place_name = %q, want locality==name dropped", g.PlaceName)
 	}
 }

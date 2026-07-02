@@ -82,7 +82,7 @@ func TestApplyImportanceRanksLandmarkOverReplica(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := Search(db, "eiffel tower", 5)
+	res, err := Search(db, SearchQuery{Text: "eiffel tower", Limit: 5})
 	if err != nil {
 		t.Fatal(err)
 	}

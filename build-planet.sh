@@ -44,7 +44,7 @@ else
 		nw/place \
 		w/highway=motorway,trunk,primary,secondary,tertiary,residential,unclassified,living_street,pedestrian,road \
 		nw/amenity nw/shop nw/tourism nw/leisure nw/historic nw/office nw/railway nw/aeroway \
-		nw/natural=peak,water,volcano,glacier,saddle \
+		nw/natural=peak,water,volcano,glacier,saddle,ridge,arete \
 		nw/mountain_pass=yes nw/waterway=waterfall \
 		nw/addr:housenumber
 	mv "$FILTERED.part" "$FILTERED"

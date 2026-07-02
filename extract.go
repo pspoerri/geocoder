@@ -27,13 +27,14 @@ func classify(tags map[string]string) string {
 		"residential", "unclassified", "living_street", "pedestrian", "road":
 		return "street"
 	}
-	// Named natural features: peaks/volcanoes (mountains), saddles (passes),
+	// Named natural features: peaks/volcanoes (mountains), ridges/aretes (named
+	// mountain ranges like the Albis or Säntis chain), saddles (passes),
 	// glaciers, and water bodies (lakes, reservoirs).
 	// ponytail: water/glacier as ways only — the biggest lakes (Geneva,
 	// Constance) are OSM multipolygon relations the node/way extractor skips;
 	// relation assembly is the upgrade if those need to appear.
 	switch tags["natural"] {
-	case "peak", "volcano", "saddle", "glacier", "water":
+	case "peak", "volcano", "ridge", "arete", "saddle", "glacier", "water":
 		return "poi"
 	}
 	if tags["mountain_pass"] == "yes" || tags["waterway"] == "waterfall" {

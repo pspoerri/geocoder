@@ -137,21 +137,112 @@ func scanFeature(s rowScanner) (Feature, error) {
 	return f, nil
 }
 
-func Search(db *sql.DB, q string, limit int) ([]Feature, error) {
-	match := ftsQuery(q)
+// SearchQuery is the input to Search. Center and BBox are optional spatial
+// hints in GeoJSON lon,lat order: BBox hard-filters results to a box, Center
+// soft-biases the ranking toward a point.
+type SearchQuery struct {
+	Text   string
+	Limit  int
+	Center *[2]float64 // lon, lat — proximity bias; nil to skip
+	BBox   *[4]float64 // minLon, minLat, maxLon, maxLat — hard filter; nil to skip
+}
+
+// proximityWeight scales the cos-corrected squared-degree distance penalty added
+// to the order key when a Center is supplied: nearer matches sort first. ~111 km
+// (1°) adds ~2 to the key — a moderate nudge that mostly disambiguates same-name
+// places without overriding a clearly better name match nearby.
+// ponytail: eyeballed; expose as a flag when a query-test set demands tuning.
+const proximityWeight = 2.0
+
+func Search(db *sql.DB, sq SearchQuery) ([]Feature, error) {
+	match := ftsQuery(sq.Text)
 	if match == "" {
 		return nil, nil
 	}
+	limit := sq.Limit
 	if limit <= 0 || limit > 50 {
 		limit = 10
 	}
-	rows, err := db.Query(`
-SELECT `+featureCols+`
+
+	// The broad ranked result: prefix-matched, scored by bm25 + importance.
+	main, err := searchRows(db, match, sq, limit, true)
+	if err != nil {
+		return nil, err
+	}
+
+	// An exact-name probe, ordered by importance alone. bm25 punishes a rich
+	// entry for its many alt-name translations, so for an exact match it's the
+	// wrong signal — it buries "Paris" (city, many languages) under small US
+	// towns named Paris, and "Säntis" (the peak) under "Santiso". This probe
+	// guarantees the most prominent exact-name match surfaces regardless of bm25.
+	// Best-effort: a malformed phrase must never break the main result.
+	fq := foldName(strings.TrimSpace(sq.Text))
+	exact, _ := searchRows(db, namePhrase(sq.Text), sq, limit, false)
+
+	out := make([]Feature, 0, limit)
+	seen := map[exactKey]bool{}
+	add := func(f Feature) {
+		k := exactKey{f.Name, f.Lat, f.Lon}
+		if !seen[k] {
+			seen[k] = true
+			out = append(out, f)
+		}
+	}
+	for _, f := range exact {
+		if foldName(f.Name) == fq {
+			add(f)
+		}
+	}
+	for _, f := range main {
+		add(f)
+	}
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+type exactKey struct {
+	name     string
+	lat, lon float64
+}
+
+// namePhrase builds an FTS5 column-scoped phrase that matches features whose
+// name contains the query as an exact token sequence (no prefix wildcard), e.g.
+// `name:"paris"`. The doubled-quote escapes any quote in the query.
+func namePhrase(q string) string {
+	return `name:"` + strings.ReplaceAll(strings.TrimSpace(q), `"`, `""`) + `"`
+}
+
+// searchRows runs one MATCH query under the shared bbox filter and proximity
+// bias. withBM25 includes the bm25 relevance term in the order key (the broad
+// ranked query); without it, rows order by importance (+proximity) alone — used
+// by the exact-name probe, where bm25 would mis-rank.
+func searchRows(db *sql.DB, match string, sq SearchQuery, limit int, withBM25 bool) ([]Feature, error) {
+	where := "features_fts MATCH ?"
+	args := []any{match}
+	if b := sq.BBox; b != nil {
+		where += " AND f.lon BETWEEN ? AND ? AND f.lat BETWEEN ? AND ?"
+		args = append(args, b[0], b[2], b[1], b[3])
+	}
+	order := "- ? * f.importance"
+	if withBM25 {
+		order = "bm25(features_fts) " + order
+	}
+	args = append(args, importanceWeight)
+	if c := sq.Center; c != nil {
+		cosLat := math.Cos(c[1] * math.Pi / 180)
+		order += " + ? * ((f.lat-?)*(f.lat-?) + (f.lon-?)*(f.lon-?)*?)"
+		args = append(args, proximityWeight, c[1], c[1], c[0], c[0], cosLat*cosLat)
+	}
+	args = append(args, limit)
+
+	rows, err := db.Query(`SELECT `+featureCols+`
 FROM features_fts ft
 JOIN features f ON f.id = ft.rowid
-WHERE features_fts MATCH ?
-ORDER BY bm25(features_fts) - ? * f.importance
-LIMIT ?`, match, importanceWeight, limit)
+WHERE `+where+`
+ORDER BY `+order+`
+LIMIT ?`, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -165,6 +256,35 @@ LIMIT ?`, match, importanceWeight, limit)
 		out = append(out, f)
 	}
 	return out, rows.Err()
+}
+
+// diacriticFolder maps common Latin accented letters to their base form so an
+// exact-name boost matches the FTS tokenizer's remove_diacritics folding.
+// ponytail: a Latin-1/Latin-Extended table, not full Unicode NFD — covers
+// European place names (Säntis→santis, Zürich→zurich); other scripts pass
+// through lowercased, which is all boostExact needs (they compare to themselves).
+var diacriticFolder = strings.NewReplacer(
+	"à", "a", "á", "a", "â", "a", "ã", "a", "ä", "a", "å", "a", "ā", "a", "ă", "a", "ą", "a",
+	"ç", "c", "ć", "c", "č", "c", "ĉ", "c", "ċ", "c",
+	"è", "e", "é", "e", "ê", "e", "ë", "e", "ē", "e", "ĕ", "e", "ė", "e", "ę", "e", "ě", "e",
+	"ì", "i", "í", "i", "î", "i", "ï", "i", "ī", "i", "ĭ", "i", "į", "i", "ı", "i",
+	"ñ", "n", "ń", "n", "ņ", "n", "ň", "n",
+	"ò", "o", "ó", "o", "ô", "o", "õ", "o", "ö", "o", "ø", "o", "ō", "o", "ŏ", "o", "ő", "o",
+	"ù", "u", "ú", "u", "û", "u", "ü", "u", "ū", "u", "ŭ", "u", "ů", "u", "ű", "u", "ų", "u",
+	"ý", "y", "ÿ", "y", "ŷ", "y",
+	"ß", "ss", "æ", "ae", "œ", "oe", "ð", "d", "þ", "th",
+	"ł", "l", "ĺ", "l", "ļ", "l", "ľ", "l",
+	"ŕ", "r", "ř", "r", "ŗ", "r",
+	"ś", "s", "š", "s", "ş", "s", "ŝ", "s",
+	"ť", "t", "ţ", "t", "ŧ", "t",
+	"ź", "z", "ž", "z", "ż", "z",
+	"ğ", "g", "ĝ", "g", "ġ", "g", "ģ", "g",
+	"ď", "d", "đ", "d",
+	"ĥ", "h", "ħ", "h", "ĵ", "j", "ķ", "k", "ŵ", "w",
+)
+
+func foldName(s string) string {
+	return diacriticFolder.Replace(strings.ToLower(s))
 }
 
 // Reverse returns the nearest named feature to a point, searching ever-wider

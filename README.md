@@ -4,9 +4,16 @@ Forward geocoding (`/search`) + timezone (`/timezone`) over a compact
 SQLite/FTS5 index built from OpenStreetMap. One static Go binary, three Go
 deps, no cgo.
 
-- `GET /search?q=&limit=` → ranked `[{name,type,lat,lon,importance,country,locality,timezone}]`
-- `GET /reverse?lat=&lon=` → nearest named feature `{name,type,lat,lon,...,timezone}`
+- `GET /search?q=&limit=&center=&bbox=&lang=` → ranked `[{name,type,lat,lon,importance,country,locality,place_name,timezone}]`
+- `GET /reverse?lat=&lon=&lang=` → nearest named feature `{name,type,lat,lon,...,place_name,timezone}`
 - `GET /timezone?lat=&lon=` → `{timezone}`
+
+`place_name` is the formatted `"Name, Locality, Country"` label. On `/search`,
+`center=lon,lat` proximity-biases the ranking toward a point and
+`bbox=minLon,minLat,maxLon,maxLat` restricts results to a box (both GeoJSON
+lon,lat order). An exact (diacritic-folded) name match is always surfaced over
+prefix matches that merely score higher — so `?q=säntis` returns the peak and
+`?q=paris` returns Paris, France, not a small US town named Paris.
 
 Place + POI + street + **address** granularity. Addresses are explicit OSM
 points (`addr:housenumber` + `addr:street`); house numbers and postcodes match
@@ -26,7 +33,7 @@ Requires [osmium-tool](https://osmcode.org/osmium-tool/) at **build time**
 osmium tags-filter planet.osm.pbf \
   n/place w/highway nw/name \
   nw/amenity nw/shop nw/tourism nw/leisure nw/historic \
-  n/natural=peak nw/railway nw/aeroway \
+  nw/natural=peak,volcano,ridge,arete,saddle,glacier,water nw/railway nw/aeroway \
   -o filtered.osm.pbf
 
 # 2. Put node coordinates onto ways (needed for street/POI-way centroids).

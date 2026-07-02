@@ -98,22 +98,34 @@ func cors(next http.Handler) http.Handler {
 
 func searchHandler(db *sql.DB) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		q := r.URL.Query().Get("q")
+		query := r.URL.Query()
+		q := query.Get("q")
 		if q == "" {
 			http.Error(w, "missing q", http.StatusBadRequest)
 			return
 		}
-		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
-		res, err := Search(db, q, limit)
+		limit, _ := strconv.Atoi(query.Get("limit"))
+		center, err := parseLonLat(query.Get("center"))
+		if err != nil {
+			http.Error(w, "invalid center (want lon,lat)", http.StatusBadRequest)
+			return
+		}
+		bbox, err := parseBBox(query.Get("bbox"))
+		if err != nil {
+			http.Error(w, "invalid bbox (want minLon,minLat,maxLon,maxLat)", http.StatusBadRequest)
+			return
+		}
+		res, err := Search(db, SearchQuery{Text: q, Limit: limit, Center: center, BBox: bbox})
 		if err != nil {
 			http.Error(w, "search failed", http.StatusInternalServerError)
 			log.Printf("search %q: %v", q, err)
 			return
 		}
-		lang := r.URL.Query().Get("lang")
+		lang := query.Get("lang")
 		for i := range res {
 			res[i].Timezone = finder.GetTimezoneName(res[i].Lon, res[i].Lat)
 			localize(&res[i], lang)
+			res[i].setPlaceName()
 		}
 		writeJSON(w, res)
 	}
@@ -142,6 +154,7 @@ func reverseHandler(db *sql.DB) http.HandlerFunc {
 		}
 		f.Timezone = finder.GetTimezoneName(lon, lat) // timezone of the queried point
 		localize(f, r.URL.Query().Get("lang"))
+		f.setPlaceName()
 		writeJSON(w, f)
 	}
 }
@@ -174,6 +187,48 @@ func latlon(r *http.Request) (lat, lon float64, err error) {
 		return 0, 0, fmt.Errorf("lat/lon out of range")
 	}
 	return lat, lon, nil
+}
+
+// parseLonLat parses a "lon,lat" pair (GeoJSON order, as used by ?center=) into
+// [lon,lat]. Empty string → (nil, nil): the param was simply not supplied.
+func parseLonLat(s string) (*[2]float64, error) {
+	if s == "" {
+		return nil, nil
+	}
+	p := strings.Split(s, ",")
+	if len(p) != 2 {
+		return nil, fmt.Errorf("want lon,lat")
+	}
+	lon, e1 := strconv.ParseFloat(strings.TrimSpace(p[0]), 64)
+	lat, e2 := strconv.ParseFloat(strings.TrimSpace(p[1]), 64)
+	if e1 != nil || e2 != nil || lon < -180 || lon > 180 || lat < -90 || lat > 90 {
+		return nil, fmt.Errorf("invalid lon,lat")
+	}
+	return &[2]float64{lon, lat}, nil
+}
+
+// parseBBox parses "minLon,minLat,maxLon,maxLat" (GeoJSON order, as used by
+// ?bbox=). Empty string → (nil, nil). Rejects out-of-range or inverted boxes.
+func parseBBox(s string) (*[4]float64, error) {
+	if s == "" {
+		return nil, nil
+	}
+	p := strings.Split(s, ",")
+	if len(p) != 4 {
+		return nil, fmt.Errorf("want minLon,minLat,maxLon,maxLat")
+	}
+	var b [4]float64
+	for i, v := range p {
+		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
+		if err != nil {
+			return nil, err
+		}
+		b[i] = f
+	}
+	if b[0] < -180 || b[2] > 180 || b[1] < -90 || b[3] > 90 || b[0] > b[2] || b[1] > b[3] {
+		return nil, fmt.Errorf("bbox out of range or inverted")
+	}
+	return &b, nil
 }
 
 // localize swaps the displayed name to the caller's language (?lang=xx) when

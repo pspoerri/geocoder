@@ -17,6 +17,8 @@ func TestClassify(t *testing.T) {
 		{map[string]string{"highway": "motorway_link"}, ""}, // link roads skipped
 		{map[string]string{"amenity": "cafe"}, "poi"},
 		{map[string]string{"natural": "peak"}, "poi"},
+		{map[string]string{"natural": "ridge"}, "poi"}, // named range (e.g. the Albis)
+		{map[string]string{"natural": "arete"}, "poi"},
 		{map[string]string{"natural": "water"}, "poi"}, // named lake/reservoir
 		{map[string]string{"natural": "volcano"}, "poi"},
 		{map[string]string{"natural": "glacier"}, "poi"},
