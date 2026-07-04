@@ -4,11 +4,17 @@ Forward geocoding (`/search`) + timezone (`/timezone`) over a compact
 SQLite/FTS5 index built from OpenStreetMap. One static Go binary, three Go
 deps, no cgo.
 
-- `GET /search?q=&limit=&center=&bbox=&lang=` → ranked `[{name,type,lat,lon,importance,country,locality,place_name,timezone}]`
-- `GET /reverse?lat=&lon=&lang=` → nearest named feature `{name,type,lat,lon,...,place_name,timezone}`
+- `GET /search?q=&limit=&center=&bbox=&lang=` → ranked `[{name,type,lat,lon,importance,country,locality,place_name,timezone,zoom,bbox}]`
+- `GET /reverse?lat=&lon=&type=&lang=` → nearest named feature `{name,type,lat,lon,...,place_name,timezone,zoom,bbox}`
 - `GET /timezone?lat=&lon=` → `{timezone}`
 
-`place_name` is the formatted `"Name, Locality, Country"` label. On `/search`,
+`place_name` is the formatted `"Name, Locality, Country"` label. Every result
+carries a `zoom` hint (suggested map zoom for the feature's type: country 5 …
+village 13 … address 17) and a `bbox` (`[minLon,minLat,maxLon,maxLat]`) sized
+to it, so a client can `fitBounds` directly. On `/reverse`, `type=` restricts
+candidates to a comma-separated list of feature types — e.g.
+`type=city,town,village,hamlet` answers "what settlement am I in"
+(Obermeilen), not the nearest bench. On `/search`,
 `center=lon,lat` proximity-biases the ranking toward a point and
 `bbox=minLon,minLat,maxLon,maxLat` restricts results to a box (both GeoJSON
 lon,lat order). An exact (diacritic-folded) name match is always surfaced over

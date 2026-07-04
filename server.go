@@ -126,6 +126,7 @@ func searchHandler(db *sql.DB) http.HandlerFunc {
 			res[i].Timezone = finder.GetTimezoneName(res[i].Lon, res[i].Lat)
 			localize(&res[i], lang)
 			res[i].setPlaceName()
+			res[i].setZoomBBox()
 		}
 		writeJSON(w, res)
 	}
@@ -138,7 +139,7 @@ func reverseHandler(db *sql.DB) http.HandlerFunc {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		f, err := Reverse(db, lat, lon)
+		f, err := Reverse(db, lat, lon, splitTypes(r.URL.Query().Get("type")))
 		if err != nil {
 			if strings.Contains(err.Error(), "features_rtree") {
 				http.Error(w, "reverse index unavailable; rebuild the index", http.StatusServiceUnavailable)
@@ -155,6 +156,7 @@ func reverseHandler(db *sql.DB) http.HandlerFunc {
 		f.Timezone = finder.GetTimezoneName(lon, lat) // timezone of the queried point
 		localize(f, r.URL.Query().Get("lang"))
 		f.setPlaceName()
+		f.setZoomBBox()
 		writeJSON(w, f)
 	}
 }
@@ -229,6 +231,18 @@ func parseBBox(s string) (*[4]float64, error) {
 		return nil, fmt.Errorf("bbox out of range or inverted")
 	}
 	return &b, nil
+}
+
+// splitTypes parses the ?type= comma list ("village,hamlet") into a slice,
+// dropping empties. Unknown types simply match nothing — no validation table.
+func splitTypes(s string) []string {
+	var out []string
+	for _, t := range strings.Split(s, ",") {
+		if t = strings.TrimSpace(t); t != "" {
+			out = append(out, t)
+		}
+	}
+	return out
 }
 
 // localize swaps the displayed name to the caller's language (?lang=xx) when

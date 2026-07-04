@@ -1,6 +1,9 @@
 package main
 
-import "strings"
+import (
+	"math"
+	"strings"
+)
 
 // Feature is one geocodable place/POI/street. Timezone and PlaceName are filled
 // at query time (search/reverse), not by the indexer.
@@ -18,6 +21,33 @@ type Feature struct {
 	Alt        string            `json:"-"`                    // localized names + int_name, joined; searched, not shown
 	Wikidata   string            `json:"-"`                    // Wikidata QID (e.g. Q243); joins prominence at build, not shown
 	Timezone   string            `json:"timezone,omitempty"`
+	Zoom       int               `json:"zoom,omitempty"` // suggested map zoom for this feature; filled at query time
+	BBox       *[4]float64       `json:"bbox,omitempty"` // minLon,minLat,maxLon,maxLat sized to Zoom; filled at query time
+}
+
+// typeZoom is the map zoom a client should jump to when centering on a feature
+// of this type: a country fills the screen at 5, a village at 13, a house at 17.
+var typeZoom = map[string]int{
+	"country": 5, "state": 6, "region": 7, "province": 7,
+	"city": 11, "town": 12, "village": 13, "suburb": 13,
+	"neighbourhood": 14, "hamlet": 14, "locality": 14,
+	"street": 16, "poi": 16, "address": 17,
+}
+
+// setZoomBBox fills the zoom hint and a bbox sized to it (roughly one map tile
+// at that zoom, square in metres) so clients can fitBounds directly. Features
+// are indexed as points, so the box is synthetic. ponytail: derived from type,
+// not real geometry — storing way extents at build time is the upgrade if
+// lakes/long streets need true boxes; antimeridian/pole overflow ignored.
+func (f *Feature) setZoomBBox() {
+	z, ok := typeZoom[f.Type]
+	if !ok {
+		z = 15
+	}
+	f.Zoom = z
+	lonHalf := 180 / math.Exp2(float64(z))
+	latHalf := lonHalf * math.Cos(f.Lat*math.Pi/180)
+	f.BBox = &[4]float64{f.Lon - lonHalf, f.Lat - latHalf, f.Lon + lonHalf, f.Lat + latHalf}
 }
 
 // setPlaceName builds the human-readable "Name, Locality, Country" label shown

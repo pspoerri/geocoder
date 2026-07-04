@@ -293,12 +293,14 @@ func foldName(s string) string {
 }
 
 // Reverse returns the nearest named feature to a point, searching ever-wider
-// boxes until one is found. Returns nil if nothing lies within ~5° (e.g. open
-// ocean). ponytail: pure nearest feature; "which admin area contains this
-// point" needs boundary polygons, which we don't index.
-func Reverse(db *sql.DB, lat, lon float64) (*Feature, error) {
+// boxes until one is found. types, when non-empty, restricts candidates to
+// those feature types (e.g. ["city","town","village"] → the settlement you're
+// in, not the bench you're standing on). Returns nil if nothing lies within
+// ~5° (e.g. open ocean). ponytail: pure nearest feature; "which admin area
+// contains this point" needs boundary polygons, which we don't index.
+func Reverse(db *sql.DB, lat, lon float64, types []string) (*Feature, error) {
 	for _, d := range []float64{0.05, 0.25, 1.0, 5.0} {
-		f, err := nearestWithin(db, lat, lon, d)
+		f, err := nearestWithin(db, lat, lon, d, types)
 		if err != nil {
 			return nil, err
 		}
@@ -318,21 +320,27 @@ func Reverse(db *sql.DB, lat, lon float64) (*Feature, error) {
 // expose as a flag if a real query-test set demands tuning.
 const reverseImportanceWeight = 1e-5
 
-func nearestWithin(db *sql.DB, lat, lon, d float64) (*Feature, error) {
+func nearestWithin(db *sql.DB, lat, lon, d float64, types []string) (*Feature, error) {
 	// Longitude degrees shrink toward the poles; scale them by cos(lat) so the
 	// distance ordering is roughly metric. ponytail: planar, fine at this
 	// scale; antimeridian wrap ignored.
 	cosLat := math.Cos(lat * math.Pi / 180)
 	k := cosLat * cosLat
+	where := `r.minLat >= ? AND r.maxLat <= ? AND r.minLon >= ? AND r.maxLon <= ?`
+	args := []any{lat - d, lat + d, lon - d, lon + d}
+	if len(types) > 0 {
+		where += ` AND f.type IN (?` + strings.Repeat(`,?`, len(types)-1) + `)`
+		for _, t := range types {
+			args = append(args, t)
+		}
+	}
+	args = append(args, lat, lat, lon, lon, k, reverseImportanceWeight)
 	row := db.QueryRow(`
 SELECT `+featureCols+`
 FROM features_rtree r JOIN features f ON f.id = r.id
-WHERE r.minLat >= ? AND r.maxLat <= ? AND r.minLon >= ? AND r.maxLon <= ?
+WHERE `+where+`
 ORDER BY (f.lat-?)*(f.lat-?) + (f.lon-?)*(f.lon-?)*? - ? * f.importance
-LIMIT 1`,
-		lat-d, lat+d, lon-d, lon+d,
-		lat, lat, lon, lon, k, reverseImportanceWeight,
-	)
+LIMIT 1`, args...)
 	f, err := scanFeature(row)
 	if err == sql.ErrNoRows {
 		return nil, nil

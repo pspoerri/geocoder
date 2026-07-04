@@ -14,7 +14,7 @@ func TestReverseNearest(t *testing.T) {
 	defer db.Close()
 
 	// Right on Zürich's centroid → nearest feature is Zürich itself.
-	f, err := Reverse(db, 47.377, 8.542)
+	f, err := Reverse(db, 47.377, 8.542, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -23,7 +23,7 @@ func TestReverseNearest(t *testing.T) {
 	}
 
 	// Near Zermatt → Zermatt.
-	f, err = Reverse(db, 46.02, 7.75)
+	f, err = Reverse(db, 46.02, 7.75, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -32,7 +32,7 @@ func TestReverseNearest(t *testing.T) {
 	}
 
 	// Mid-Atlantic → nothing within ~5°.
-	f, err = Reverse(db, 30.0, -40.0)
+	f, err = Reverse(db, 30.0, -40.0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +52,7 @@ func TestReversePrefersPlaceOverPOI(t *testing.T) {
 	defer db.Close()
 
 	// Standing right on "Some Cafe" (a POI); the city centroid is nearby.
-	f, err := Reverse(db, 47.3771, 8.5421)
+	f, err := Reverse(db, 47.3771, 8.5421, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -84,12 +84,82 @@ func TestReverseImportancePullsLandmark(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Query sits exactly on the street; the tower is farther but far more prominent.
-	f, err := Reverse(db, 48.8580, 2.2940)
+	f, err := Reverse(db, 48.8580, 2.2940, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if f == nil || f.Name != "Eiffel Tower" {
 		t.Fatalf("got %+v, want Eiffel Tower", f)
+	}
+}
+
+// ?type= restricts reverse candidates: standing on the Eiffel Tower (a POI
+// that normally wins on importance) with type=street must return the street.
+func TestReverseTypeFilter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tf.sqlite")
+	db, err := OpenIndex(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := CreateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := InsertFeatures(db, []Feature{
+		{Name: "Rue Random", Type: "street", Lat: 48.8580, Lon: 2.2940, Importance: 0.18},
+		{Name: "Eiffel Tower", Type: "poi", Lat: 48.8584, Lon: 2.2945, Importance: 1.0},
+		{Name: "Paris", Type: "city", Lat: 48.8566, Lon: 2.3522, Importance: 0.9},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := PopulateRtree(db); err != nil {
+		t.Fatal(err)
+	}
+	f, err := Reverse(db, 48.8584, 2.2945, []string{"street"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f == nil || f.Name != "Rue Random" {
+		t.Fatalf("got %+v, want Rue Random", f)
+	}
+	// Multiple types: the city wins over the street.
+	f, err = Reverse(db, 48.8584, 2.2945, []string{"city", "town"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f == nil || f.Name != "Paris" {
+		t.Fatalf("got %+v, want Paris", f)
+	}
+	// A type that matches nothing anywhere → nil, not an error.
+	f, err = Reverse(db, 48.8584, 2.2945, []string{"volcano"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if f != nil {
+		t.Fatalf("got %+v, want nil", f)
+	}
+}
+
+func TestSetZoomBBox(t *testing.T) {
+	f := Feature{Name: "Obermeilen", Type: "village", Lat: 47.27, Lon: 8.64}
+	f.setZoomBBox()
+	if f.Zoom != 13 {
+		t.Fatalf("zoom = %d, want 13", f.Zoom)
+	}
+	b := f.BBox
+	if b == nil || b[0] >= f.Lon || b[2] <= f.Lon || b[1] >= f.Lat || b[3] <= f.Lat {
+		t.Fatalf("bbox %v does not contain the point", b)
+	}
+	g := Feature{Type: "address"}
+	g.setZoomBBox()
+	if g.Zoom != 17 {
+		t.Fatalf("address zoom = %d, want 17", g.Zoom)
+	}
+	// Unknown type falls back to a sane default.
+	u := Feature{Type: "mystery"}
+	u.setZoomBBox()
+	if u.Zoom != 15 {
+		t.Fatalf("unknown-type zoom = %d, want 15", u.Zoom)
 	}
 }
 

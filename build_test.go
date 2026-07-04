@@ -69,7 +69,7 @@ func TestBuildAndSearchMonaco(t *testing.T) {
 	}
 
 	// Reverse a point inside Monaco → some nearby named feature.
-	rev, err := Reverse(db, 43.7384, 7.4246)
+	rev, err := Reverse(db, 43.7384, 7.4246, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
