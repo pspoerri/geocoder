@@ -107,4 +107,17 @@ func TestLatlonRejectsGarbage(t *testing.T) {
 	if _, _, err := latlon(req); err == nil {
 		t.Fatal("expected error for out-of-range lat")
 	}
+	req = httptest.NewRequest(http.MethodGet, "/timezone?lat=NaN&lon=8.54", nil)
+	if _, _, err := latlon(req); err == nil {
+		t.Fatal("expected error for NaN lat")
+	}
+}
+
+func TestSpatialParamsRejectNaN(t *testing.T) {
+	if _, err := parseLonLat("NaN,47"); err == nil {
+		t.Fatal("expected error for NaN center")
+	}
+	if _, err := parseBBox("NaN,46,9,48"); err == nil {
+		t.Fatal("expected error for NaN bbox")
+	}
 }

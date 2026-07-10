@@ -35,11 +35,12 @@ Requires [osmium-tool](https://osmcode.org/osmium-tool/) at **build time**
 (not at serve time).
 
 ```bash
-# 1. Prefilter the planet to named places, POIs, and named streets.
+# 1. Prefilter the planet to named places, POIs, named streets, and addresses.
 osmium tags-filter planet.osm.pbf \
   n/place w/highway nw/name \
   nw/amenity nw/shop nw/tourism nw/leisure nw/historic \
   nw/natural=peak,volcano,ridge,arete,saddle,glacier,water nw/railway nw/aeroway \
+  nw/addr:housenumber \
   -o filtered.osm.pbf
 
 # 2. Put node coordinates onto ways (needed for street/POI-way centroids).

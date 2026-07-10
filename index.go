@@ -3,7 +3,10 @@ package main
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"math"
+	"net/url"
+	"path/filepath"
 	"strings"
 
 	_ "modernc.org/sqlite"
@@ -11,6 +14,40 @@ import (
 
 func OpenIndex(path string) (*sql.DB, error) {
 	return sql.Open("sqlite", path)
+}
+
+// OpenReadOnlyIndex opens and validates an existing serving index. sql.Open is
+// lazy, so Ping and the schema probe are both required to make a missing or
+// malformed index fail at startup rather than on the first request.
+func OpenReadOnlyIndex(path string) (*sql.DB, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return nil, err
+	}
+	u := url.URL{Scheme: "file", Path: abs}
+	q := u.Query()
+	q.Set("mode", "ro")
+	u.RawQuery = q.Encode()
+	db, err := sql.Open("sqlite", u.String())
+	if err != nil {
+		return nil, err
+	}
+	closeOnError := func(err error) (*sql.DB, error) {
+		db.Close()
+		return nil, err
+	}
+	if err := db.Ping(); err != nil {
+		return closeOnError(err)
+	}
+	var objects int
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_schema
+		WHERE name IN ('features', 'features_fts', 'features_rtree')`).Scan(&objects); err != nil {
+		return closeOnError(err)
+	}
+	if objects != 3 {
+		return closeOnError(fmt.Errorf("invalid geocoder index schema: found %d of 3 required objects", objects))
+	}
+	return db, nil
 }
 
 func CreateSchema(db *sql.DB) error {

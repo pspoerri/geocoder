@@ -3,6 +3,7 @@ package main
 import (
 	"flag"
 	"log"
+	"os"
 )
 
 func build(args []string) {
@@ -15,7 +16,14 @@ func build(args []string) {
 		log.Fatal("build: -in <located.osm.pbf> is required")
 	}
 
-	db, err := OpenIndex(*out)
+	// Build beside the requested output and replace it only after a complete,
+	// successful close. A stale partial from an interrupted build is discarded
+	// up front, while an existing working index remains available throughout.
+	work := *out + ".building"
+	if err := os.Remove(work); err != nil && !os.IsNotExist(err) {
+		log.Fatalf("remove stale build output: %v", err)
+	}
+	db, err := OpenIndex(work)
 	if err != nil {
 		log.Fatalf("open index: %v", err)
 	}
@@ -65,6 +73,12 @@ func build(args []string) {
 	}
 	if err := PopulateRtree(db); err != nil {
 		log.Fatalf("populate rtree: %v", err)
+	}
+	if err := db.Close(); err != nil {
+		log.Fatalf("close index: %v", err)
+	}
+	if err := os.Rename(work, *out); err != nil {
+		log.Fatalf("publish index: %v", err)
 	}
 	log.Printf("indexed %d features into %s", total, *out)
 }

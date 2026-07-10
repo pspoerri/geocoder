@@ -7,8 +7,6 @@ services:
     ports:
       - "9008:9008"
     volumes:
-      # geocoder.sqlite lives here. Mounted rw so SQLite opens it without
-      # fuss; the server only reads. ponytail: a :ro mount needs a
-      # `?mode=ro` DSN in the code — not worth it for a single reader.
-      - ./data:/data
+      # The serving opener uses SQLite mode=ro; keep the index immutable.
+      - ./data:/data:ro
     restart: unless-stopped

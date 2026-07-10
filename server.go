@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"log"
+	"math"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -33,7 +34,7 @@ func serve(args []string) {
 		log.Fatalf("load timezone data: %v", err)
 	}
 
-	db, err := OpenIndex(*indexPath)
+	db, err := OpenReadOnlyIndex(*indexPath)
 	if err != nil {
 		log.Fatalf("open index %s: %v", *indexPath, err)
 	}
@@ -185,7 +186,7 @@ func latlon(r *http.Request) (lat, lon float64, err error) {
 	if err != nil {
 		return 0, 0, fmt.Errorf("invalid lon")
 	}
-	if lat < -90 || lat > 90 || lon < -180 || lon > 180 {
+	if !isFinite(lat) || !isFinite(lon) || lat < -90 || lat > 90 || lon < -180 || lon > 180 {
 		return 0, 0, fmt.Errorf("lat/lon out of range")
 	}
 	return lat, lon, nil
@@ -203,7 +204,7 @@ func parseLonLat(s string) (*[2]float64, error) {
 	}
 	lon, e1 := strconv.ParseFloat(strings.TrimSpace(p[0]), 64)
 	lat, e2 := strconv.ParseFloat(strings.TrimSpace(p[1]), 64)
-	if e1 != nil || e2 != nil || lon < -180 || lon > 180 || lat < -90 || lat > 90 {
+	if e1 != nil || e2 != nil || !isFinite(lon) || !isFinite(lat) || lon < -180 || lon > 180 || lat < -90 || lat > 90 {
 		return nil, fmt.Errorf("invalid lon,lat")
 	}
 	return &[2]float64{lon, lat}, nil
@@ -222,8 +223,8 @@ func parseBBox(s string) (*[4]float64, error) {
 	var b [4]float64
 	for i, v := range p {
 		f, err := strconv.ParseFloat(strings.TrimSpace(v), 64)
-		if err != nil {
-			return nil, err
+		if err != nil || !isFinite(f) {
+			return nil, fmt.Errorf("invalid bbox coordinate")
 		}
 		b[i] = f
 	}
@@ -231,6 +232,10 @@ func parseBBox(s string) (*[4]float64, error) {
 		return nil, fmt.Errorf("bbox out of range or inverted")
 	}
 	return &b, nil
+}
+
+func isFinite(v float64) bool {
+	return !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
 // splitTypes parses the ?type= comma list ("village,hamlet") into a slice,

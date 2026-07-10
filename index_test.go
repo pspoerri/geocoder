@@ -1,6 +1,7 @@
 package main
 
 import (
+	"os"
 	"path/filepath"
 	"testing"
 )
@@ -67,5 +68,28 @@ func TestIndexRoundTrip(t *testing.T) {
 	}
 	if res[0].NameEn != "Tokyo" || res[0].Names["de"] != "Tokio" {
 		t.Fatalf("got name_en=%q names=%v, want Tokyo + de:Tokio", res[0].NameEn, res[0].Names)
+	}
+}
+
+func TestOpenReadOnlyIndex(t *testing.T) {
+	path := newTestIndex(t)
+	db, err := OpenReadOnlyIndex(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`INSERT INTO features(name,type,lat,lon,importance) VALUES('x','poi',0,0,0)`); err == nil {
+		t.Fatal("read-only index accepted a write")
+	}
+}
+
+func TestOpenReadOnlyIndexRejectsMissingFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "missing.sqlite")
+	if db, err := OpenReadOnlyIndex(path); err == nil {
+		db.Close()
+		t.Fatal("missing index unexpectedly opened")
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatalf("missing index was created: %v", err)
 	}
 }
