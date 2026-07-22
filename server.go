@@ -43,6 +43,7 @@ func serve(args []string) {
 	http.HandleFunc("/timezone", timezoneHandler)
 	http.HandleFunc("/search", searchHandler(db))
 	http.HandleFunc("/reverse", reverseHandler(db))
+	http.HandleFunc("/nearby", nearbyHandler(db))
 
 	log.Printf("listening on %s", *addr)
 	log.Fatal(http.ListenAndServe(*addr, cors(http.DefaultServeMux)))
@@ -159,6 +160,56 @@ func reverseHandler(db *sql.DB) http.HandlerFunc {
 		f.setPlaceName()
 		f.setZoomBBox()
 		writeJSON(w, f)
+	}
+}
+
+// nearbyHandler lists prominent features around a point, nearest-prominent
+// first: /nearby?lat=&lon=&radius=10&min_importance=0.3&type=&limit=&lang=.
+// radius is km. The default min_importance keeps hamlets, villages and
+// Wikidata-backed POIs (peaks, passes) and drops plain streets/benches;
+// pass min_importance=0 for everything.
+func nearbyHandler(db *sql.DB) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		lat, lon, err := latlon(r)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		q := r.URL.Query()
+		radius := 10.0
+		if s := q.Get("radius"); s != "" {
+			radius, err = strconv.ParseFloat(s, 64)
+			if err != nil || !isFinite(radius) || radius <= 0 || radius > 50 {
+				http.Error(w, "invalid radius (km, 0 < r <= 50)", http.StatusBadRequest)
+				return
+			}
+		}
+		minImp := 0.3
+		if s := q.Get("min_importance"); s != "" {
+			minImp, err = strconv.ParseFloat(s, 64)
+			if err != nil || !isFinite(minImp) || minImp < 0 {
+				http.Error(w, "invalid min_importance", http.StatusBadRequest)
+				return
+			}
+		}
+		limit, _ := strconv.Atoi(q.Get("limit"))
+		res, err := Nearby(db, lat, lon, radius, minImp, splitTypes(q.Get("type")), limit)
+		if err != nil {
+			http.Error(w, "nearby failed", http.StatusInternalServerError)
+			log.Printf("nearby %f,%f: %v", lat, lon, err)
+			return
+		}
+		lang := q.Get("lang")
+		for i := range res {
+			res[i].Timezone = finder.GetTimezoneName(res[i].Lon, res[i].Lat)
+			localize(&res[i], lang)
+			res[i].setPlaceName()
+			res[i].setZoomBBox()
+		}
+		if res == nil {
+			res = []Feature{} // empty area → [], not null
+		}
+		writeJSON(w, res)
 	}
 }
 

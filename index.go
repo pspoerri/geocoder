@@ -357,6 +357,74 @@ func Reverse(db *sql.DB, lat, lon float64, types []string) (*Feature, error) {
 // expose as a flag if a real query-test set demands tuning.
 const reverseImportanceWeight = 1e-5
 
+// nearbyDistanceWeight converts the cos-corrected squared-degree distance into
+// an importance penalty for Nearby's ranking (importance − weight·dist²):
+// prominence dominates, distance breaks ties — the Matterhorn 8 km out
+// (~0.15 penalty) still outranks a hamlet next door.
+// ponytail: eyeballed; expose as a flag when a query-test set demands tuning.
+const nearbyDistanceWeight = 25.0
+
+// Nearby lists features within radiusKm of a point whose importance is at
+// least minImportance, ranked by importance − weight·dist² and annotated with
+// DistanceM. The importance floor is what makes "what's around Zermatt" return
+// villages and the Matterhorn instead of a wall of benches and streets.
+func Nearby(db *sql.DB, lat, lon, radiusKm, minImportance float64, types []string, limit int) ([]Feature, error) {
+	if limit <= 0 || limit > 50 {
+		limit = 10
+	}
+	// Planar degrees with cos(lat) lon correction, like nearestWithin.
+	// ponytail: fine at ≤50 km; antimeridian/pole wrap ignored.
+	cosLat := math.Cos(lat * math.Pi / 180)
+	k := cosLat * cosLat
+	d := radiusKm / 111
+	lonD := d
+	if cosLat > 0.01 {
+		lonD = d / cosLat
+	}
+	dist := `((f.lat-?)*(f.lat-?) + (f.lon-?)*(f.lon-?)*?)`
+	where := `r.minLat >= ? AND r.maxLat <= ? AND r.minLon >= ? AND r.maxLon <= ?
+  AND f.importance >= ? AND ` + dist + ` <= ?`
+	args := []any{lat - d, lat + d, lon - lonD, lon + lonD, minImportance,
+		lat, lat, lon, lon, k, d * d}
+	if len(types) > 0 {
+		where += ` AND f.type IN (?` + strings.Repeat(`,?`, len(types)-1) + `)`
+		for _, t := range types {
+			args = append(args, t)
+		}
+	}
+	// Over-fetch 2× for the name dedupe below. ponytail: the same name within
+	// the radius is almost always the same physical thing twice in OSM (peak
+	// node + summit station: "Gornergrat"); keep the better-ranked one.
+	args = append(args, nearbyDistanceWeight, lat, lat, lon, lon, k, 2*limit)
+	rows, err := db.Query(`SELECT `+featureCols+`
+FROM features_rtree r JOIN features f ON f.id = r.id
+WHERE `+where+`
+ORDER BY f.importance - ? * `+dist+` DESC
+LIMIT ?`, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []Feature
+	seen := map[string]bool{}
+	for rows.Next() && len(out) < limit {
+		f, err := scanFeature(rows)
+		if err != nil {
+			return nil, err
+		}
+		if n := foldName(f.Name); seen[n] {
+			continue
+		} else {
+			seen[n] = true
+		}
+		dy := f.Lat - lat
+		dx := (f.Lon - lon) * cosLat
+		f.DistanceM = math.Round(math.Sqrt(dy*dy+dx*dx) * 111195) // mean metres per degree
+		out = append(out, f)
+	}
+	return out, rows.Err()
+}
+
 func nearestWithin(db *sql.DB, lat, lon, d float64, types []string) (*Feature, error) {
 	// Longitude degrees shrink toward the poles; scale them by cos(lat) so the
 	// distance ordering is roughly metric. ponytail: planar, fine at this

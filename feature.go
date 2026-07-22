@@ -21,6 +21,7 @@ type Feature struct {
 	Alt        string            `json:"-"`                    // localized names + int_name, joined; searched, not shown
 	Wikidata   string            `json:"-"`                    // Wikidata QID (e.g. Q243); joins prominence at build, not shown
 	Timezone   string            `json:"timezone,omitempty"`
+	DistanceM  float64           `json:"distance_m,omitempty"` // metres from the query point; /nearby only
 	Zoom       int               `json:"zoom,omitempty"` // suggested map zoom for this feature; filled at query time
 	BBox       *[4]float64       `json:"bbox,omitempty"` // minLon,minLat,maxLon,maxLat sized to Zoom; filled at query time
 }

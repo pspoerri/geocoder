@@ -6,6 +6,7 @@ deps, no cgo.
 
 - `GET /search?q=&limit=&center=&bbox=&lang=` → ranked `[{name,type,lat,lon,importance,country,locality,place_name,timezone,zoom,bbox}]`
 - `GET /reverse?lat=&lon=&type=&lang=` → nearest named feature `{name,type,lat,lon,...,place_name,timezone,zoom,bbox}`
+- `GET /nearby?lat=&lon=&radius=&min_importance=&type=&limit=&lang=` → prominent features around a point `[{...,distance_m}]`
 - `GET /timezone?lat=&lon=` → `{timezone}`
 
 `place_name` is the formatted `"Name, Locality, Country"` label. Every result
@@ -20,6 +21,15 @@ candidates to a comma-separated list of feature types — e.g.
 lon,lat order). An exact (diacritic-folded) name match is always surfaced over
 prefix matches that merely score higher — so `?q=säntis` returns the peak and
 `?q=paris` returns Paris, France, not a small US town named Paris.
+
+`/nearby` answers "what's around here that's worth showing": features within
+`radius` km (default 10, max 50), ranked by importance with a distance
+penalty, each with `distance_m`. Around Zermatt that's the neighbouring
+villages and the Matterhorn — not every bench and street, because
+`min_importance` (default 0.3) keeps hamlets and Wikidata-backed POIs
+(peaks, passes, lakes) and drops the rest. Lower it (`min_importance=0.2`
+includes unnamed-on-Wikidata peaks, `0` includes everything) or filter with
+`type=village,poi` as needed.
 
 Place + POI + street + **address** granularity. Addresses are explicit OSM
 points (`addr:housenumber` + `addr:street`); house numbers and postcodes match
