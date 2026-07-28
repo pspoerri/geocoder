@@ -17,6 +17,23 @@ func TestNearestCountry(t *testing.T) {
 	}
 }
 
+func TestZoneCountry(t *testing.T) {
+	zc := zoneCountry()
+	for tz, want := range map[string]string{
+		"Europe/Zurich":  "CH",
+		"Europe/Vaduz":   "LI",
+		"Europe/Vatican": "VA",
+		"Etc/GMT+3":      "", // ocean → no country
+	} {
+		if got := zc[tz]; got != want {
+			t.Errorf("zoneCountry[%q] = %q, want %q", tz, got, want)
+		}
+	}
+	if len(zc) < 300 {
+		t.Errorf("zoneCountry has %d zones, expected several hundred", len(zc))
+	}
+}
+
 func TestFillCountry(t *testing.T) {
 	db, err := OpenIndex(filepath.Join(t.TempDir(), "x.sqlite"))
 	if err != nil {
@@ -27,10 +44,20 @@ func TestFillCountry(t *testing.T) {
 		t.Fatal(err)
 	}
 	feats := []Feature{
-		{Name: "Anchor", Type: "poi", Lat: 47.37, Lon: 8.54, Country: "CH"}, // tagged anchor
-		{Name: "Cafe", Type: "poi", Lat: 47.371, Lon: 8.541},               // same cell → CH
-		{Name: "FarPeak", Type: "poi", Lat: 47.6, Lon: 8.9},                // nearby empty cell → nearest CH
-		{Name: "Remote", Type: "poi", Lat: -40, Lon: -70},                  // far from any anchor → stays empty
+		{Name: "Anchor", Type: "poi", Lat: 47.37, Lon: 8.54, Country: "CH"}, // tagged → unchanged
+		{Name: "Cafe", Type: "poi", Lat: 47.371, Lon: 8.541},               // Zurich → CH via timezone
+		// The Gornergrat regression: Swiss summit whose 0.1° cell is dominated
+		// by Italian-tagged features. Majority vote said IT; timezone says CH.
+		{Name: "Gornergrat", Type: "poi", Lat: 45.9833, Lon: 7.7832},
+		{Name: "RifugioA", Type: "poi", Lat: 45.955, Lon: 7.79, Country: "IT"},
+		{Name: "RifugioB", Type: "poi", Lat: 45.96, Lon: 7.785, Country: "IT"},
+		// Italian enclave inside Switzerland: timezone polygons resolve it.
+		{Name: "Campione", Type: "poi", Lat: 45.97, Lon: 8.97},
+		{Name: "Lugano", Type: "poi", Lat: 46.0037, Lon: 8.9511, Country: "CH"},
+		// Ocean (Etc/* zone → no tz country): falls back to neighbour cells.
+		{Name: "Buoy", Type: "poi", Lat: 30.05, Lon: -40.05, Country: "PT"},
+		{Name: "OceanNearBuoy", Type: "poi", Lat: 30.0, Lon: -40.0},
+		{Name: "OceanRemote", Type: "poi", Lat: -45.0, Lon: -130.0}, // nothing anywhere → stays empty
 	}
 	if err := InsertFeatures(db, feats); err != nil {
 		t.Fatal(err)
@@ -46,16 +73,16 @@ func TestFillCountry(t *testing.T) {
 		}
 		return c
 	}
-	if got("Cafe") != "CH" {
-		t.Errorf("Cafe country = %q, want CH (same cell as anchor)", got("Cafe"))
-	}
-	if got("FarPeak") != "CH" {
-		t.Errorf("FarPeak country = %q, want CH (nearest populated cell)", got("FarPeak"))
-	}
-	if got("Remote") != "" {
-		t.Errorf("Remote country = %q, want empty (no anchor within range)", got("Remote"))
-	}
-	if got("Anchor") != "CH" {
-		t.Errorf("Anchor country = %q, want CH (unchanged)", got("Anchor"))
+	for name, want := range map[string]string{
+		"Anchor":        "CH",
+		"Cafe":          "CH",
+		"Gornergrat":    "CH",
+		"Campione":      "IT",
+		"OceanNearBuoy": "PT",
+		"OceanRemote":   "",
+	} {
+		if got(name) != want {
+			t.Errorf("%s country = %q, want %q", name, got(name), want)
+		}
 	}
 }
