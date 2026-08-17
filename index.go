@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/url"
@@ -131,7 +132,9 @@ func PopulateRtree(db *sql.DB) error {
 // query-test set demands tuning.
 const importanceWeight = 5.0
 
-func ftsQuery(q string) string {
+func ftsQuery(q string) string { return ftsQueryOpt(q, true) }
+
+func ftsQueryOpt(q string, prefix bool) string {
 	var b strings.Builder
 	for i, tok := range strings.Fields(q) {
 		if i > 0 {
@@ -142,11 +145,27 @@ func ftsQuery(q string) string {
 		b.WriteByte('"')
 		// Prefix-match words (autocomplete-ish); match house numbers and
 		// postcodes exactly, so "1" doesn't also hit "18".
-		if !isNumeric(tok) {
+		if prefix && !isNumeric(tok) {
 			b.WriteByte('*')
 		}
 	}
 	return b.String()
+}
+
+// ErrQueryTooBroad reports a query whose FTS candidate set is too large to
+// rank interactively even with prefix expansion disabled.
+var ErrQueryTooBroad = errors.New("query too broad: add more characters")
+
+// maxSearchCandidates caps how many FTS candidate rows the ranked search will
+// score and sort. Ranking cost is linear in candidates (~34s for the 5.5M of
+// "par"* on the planet index); counting them first is ~100x cheaper than
+// ranking them. ponytail: a var only so tests can lower it.
+var maxSearchCandidates = 1_000_000
+
+func ftsCandidates(ctx context.Context, db *sql.DB, match string) (int, error) {
+	var n int
+	err := db.QueryRowContext(ctx, `SELECT count(*) FROM features_fts WHERE features_fts MATCH ?`, match).Scan(&n)
+	return n, err
 }
 
 func isNumeric(s string) bool {
@@ -207,6 +226,19 @@ func Search(ctx context.Context, db *sql.DB, sq SearchQuery) ([]Feature, error) 
 	limit := sq.Limit
 	if limit <= 0 || limit > 50 {
 		limit = 10
+	}
+
+	// Guard: a short prefix ("par"*, "a"*) expands to millions of candidate
+	// rows, and the blended ORDER BY forces scoring+joining+sorting every one
+	// before LIMIT — tens of seconds on the serialized driver. Probe the
+	// candidate count first (cheap); degrade to exact tokens, then to a typed
+	// error the handler maps to 422. Count errors fall through unguarded so a
+	// malformed MATCH still surfaces from the main query as before.
+	if n, err := ftsCandidates(ctx, db, match); err == nil && n > maxSearchCandidates {
+		match = ftsQueryOpt(sq.Text, false)
+		if n, err = ftsCandidates(ctx, db, match); err != nil || n > maxSearchCandidates {
+			return nil, ErrQueryTooBroad
+		}
 	}
 
 	// The broad ranked result: prefix-matched, scored by bm25 + importance.

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"testing"
 )
@@ -205,5 +206,50 @@ func TestSetPlaceName(t *testing.T) {
 	g.setPlaceName()
 	if g.PlaceName != "Zürich, CH" {
 		t.Fatalf("place_name = %q, want locality==name dropped", g.PlaceName)
+	}
+}
+
+func TestSearchGuardsBroadQueries(t *testing.T) {
+	db := indexOf(t, []Feature{
+		{Name: "Paris", Type: "city", Lat: 48.85, Lon: 2.35, Importance: 0.9},
+		{Name: "Parma", Type: "city", Lat: 44.80, Lon: 10.33, Importance: 0.6},
+		{Name: "Par", Type: "village", Lat: 50.35, Lon: -4.70, Importance: 0.3},
+	})
+	old := maxSearchCandidates
+	maxSearchCandidates = 2
+	t.Cleanup(func() { maxSearchCandidates = old })
+
+	// "par"* matches all 3 (> cap) → falls back to exact token "par",
+	// which matches only the village → results, not an error.
+	res, err := Search(context.Background(), db, SearchQuery{Text: "par", Limit: 5})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) != 1 || res[0].Name != "Par" {
+		t.Fatalf("guarded search = %+v, want just the exact-token match Par", res)
+	}
+
+	// A longer prefix under the cap is not guarded at all.
+	res, err = Search(context.Background(), db, SearchQuery{Text: "pari", Limit: 5})
+	if err != nil || len(res) != 1 || res[0].Name != "Paris" {
+		t.Fatalf("unguarded search = %+v, %v; want Paris", res, err)
+	}
+}
+
+func TestSearchTooBroadIsTyped(t *testing.T) {
+	db := indexOf(t, []Feature{
+		{Name: "Par", Type: "village", Lat: 50.35, Lon: -4.70, Importance: 0.3},
+		{Name: "Par", Type: "hamlet", Lat: 50.36, Lon: -4.71, Importance: 0.2},
+		{Name: "Par", Type: "poi", Lat: 50.37, Lon: -4.72, Importance: 0.1},
+	})
+	old := maxSearchCandidates
+	maxSearchCandidates = 2
+	t.Cleanup(func() { maxSearchCandidates = old })
+
+	// Even the exact token exceeds the cap → the typed error, so the handler
+	// can answer 422 instead of burning the driver.
+	_, err := Search(context.Background(), db, SearchQuery{Text: "par", Limit: 5})
+	if !errors.Is(err, ErrQueryTooBroad) {
+		t.Fatalf("err = %v, want ErrQueryTooBroad", err)
 	}
 }

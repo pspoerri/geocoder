@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"log"
@@ -119,6 +120,10 @@ func searchHandler(db *sql.DB) http.HandlerFunc {
 		}
 		res, err := Search(r.Context(), db, SearchQuery{Text: q, Limit: limit, Center: center, BBox: bbox})
 		if err != nil {
+			if errors.Is(err, ErrQueryTooBroad) {
+				http.Error(w, err.Error(), http.StatusUnprocessableEntity)
+				return
+			}
 			http.Error(w, "search failed", http.StatusInternalServerError)
 			log.Printf("search %q: %v", q, err)
 			return
