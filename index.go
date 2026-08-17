@@ -27,11 +27,18 @@ func OpenReadOnlyIndex(path string) (*sql.DB, error) {
 	u := url.URL{Scheme: "file", Path: abs}
 	q := u.Query()
 	q.Set("mode", "ro")
+	// ~1GB page cache per connection; with the pool capped at 4 below that is
+	// a ~4GB ceiling. The two must ship together: this pragma with an
+	// unbounded pool measured 2.3x WORSE under load (16 x 1GB caches evict
+	// the OS page cache).
+	q.Add("_pragma", "cache_size(-1000000)")
 	u.RawQuery = q.Encode()
 	db, err := sql.Open("sqlite", u.String())
 	if err != nil {
 		return nil, err
 	}
+	db.SetMaxOpenConns(4)
+	db.SetMaxIdleConns(4)
 	closeOnError := func(err error) (*sql.DB, error) {
 		db.Close()
 		return nil, err
