@@ -305,6 +305,16 @@ func TestSearchCappedOnOrderedIndex(t *testing.T) {
 	if len(res) != 1 || res[0].Name != "Par" {
 		t.Fatalf("bbox capped search = %+v, want just Par via the guard's exact fallback", res)
 	}
+
+	// Center bypasses the cap too — it would drop near-center minor matches
+	// beyond the global-importance cutoff — so the guard applies the same way.
+	res, err = Search(context.Background(), idx, SearchQuery{Text: "par", Limit: 10, Center: &[2]float64{-4.7, 50.35}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) != 1 || res[0].Name != "Par" {
+		t.Fatalf("center capped search = %+v, want just Par via the guard's exact fallback", res)
+	}
 }
 
 // OrderByImportance rewrites rowids into importance-DESC order and stamps

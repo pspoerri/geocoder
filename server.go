@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -12,6 +13,7 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/ringsaturn/tzf"
 )
@@ -98,6 +100,27 @@ func cors(next http.Handler) http.Handler {
 	})
 }
 
+// queryTimeout bounds any single request's hold on a pool connection —
+// without it a few slow-but-allowed queries can occupy the whole
+// 4-connection pool. ponytail: one global knob; per-endpoint budgets when a
+// real workload demands them.
+const queryTimeout = 30 * time.Second
+
+// writeQueryError maps a query-layer error: nothing when the client already
+// went away (cancellation doing its job, not an error worth logging), 504 on
+// our own timeout, 500 + log otherwise.
+func writeQueryError(w http.ResponseWriter, r *http.Request, what string, err error) {
+	if r.Context().Err() != nil {
+		return
+	}
+	if errors.Is(err, context.DeadlineExceeded) {
+		http.Error(w, what+" timed out", http.StatusGatewayTimeout)
+		return
+	}
+	http.Error(w, what+" failed", http.StatusInternalServerError)
+	log.Printf("%s ?%s: %v", what, r.URL.RawQuery, err)
+}
+
 func searchHandler(db *Index) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
@@ -117,14 +140,15 @@ func searchHandler(db *Index) http.HandlerFunc {
 			http.Error(w, "invalid bbox (want minLon,minLat,maxLon,maxLat)", http.StatusBadRequest)
 			return
 		}
-		res, err := Search(r.Context(), db, SearchQuery{Text: q, Limit: limit, Center: center, BBox: bbox})
+		ctx, cancel := context.WithTimeout(r.Context(), queryTimeout)
+		defer cancel()
+		res, err := Search(ctx, db, SearchQuery{Text: q, Limit: limit, Center: center, BBox: bbox})
 		if err != nil {
 			if errors.Is(err, ErrQueryTooBroad) {
 				http.Error(w, err.Error(), http.StatusUnprocessableEntity)
 				return
 			}
-			http.Error(w, "search failed", http.StatusInternalServerError)
-			log.Printf("search %q: %v", q, err)
+			writeQueryError(w, r, "search", err)
 			return
 		}
 		lang := query.Get("lang")
@@ -145,13 +169,14 @@ func reverseHandler(db *Index) http.HandlerFunc {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		f, err := Reverse(r.Context(), db, lat, lon, splitTypes(r.URL.Query().Get("type")))
+		ctx, cancel := context.WithTimeout(r.Context(), queryTimeout)
+		defer cancel()
+		f, err := Reverse(ctx, db, lat, lon, splitTypes(r.URL.Query().Get("type")))
 		if err != nil {
 			if strings.Contains(err.Error(), "features_rtree") {
 				http.Error(w, "reverse index unavailable; rebuild the index", http.StatusServiceUnavailable)
 			} else {
-				http.Error(w, "reverse failed", http.StatusInternalServerError)
-				log.Printf("reverse %f,%f: %v", lat, lon, err)
+				writeQueryError(w, r, "reverse", err)
 			}
 			return
 		}
@@ -188,7 +213,7 @@ func nearbyHandler(db *Index) http.HandlerFunc {
 				return
 			}
 		}
-		minImp := 0.3
+		minImp := prominentFloor
 		if s := q.Get("min_importance"); s != "" {
 			minImp, err = strconv.ParseFloat(s, 64)
 			if err != nil || !isFinite(minImp) || minImp < 0 {
@@ -197,10 +222,11 @@ func nearbyHandler(db *Index) http.HandlerFunc {
 			}
 		}
 		limit, _ := strconv.Atoi(q.Get("limit"))
-		res, err := Nearby(r.Context(), db, lat, lon, radius, minImp, splitTypes(q.Get("type")), limit)
+		ctx, cancel := context.WithTimeout(r.Context(), queryTimeout)
+		defer cancel()
+		res, err := Nearby(ctx, db, lat, lon, radius, minImp, splitTypes(q.Get("type")), limit)
 		if err != nil {
-			http.Error(w, "nearby failed", http.StatusInternalServerError)
-			log.Printf("nearby %f,%f: %v", lat, lon, err)
+			writeQueryError(w, r, "nearby", err)
 			return
 		}
 		lang := q.Get("lang")

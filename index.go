@@ -99,9 +99,10 @@ func OpenReadOnlyIndex(path string) (*Index, error) {
 	return NewIndex(db), nil
 }
 
-func CreateSchema(db *sql.DB) error {
-	_, err := db.Exec(`
-CREATE TABLE IF NOT EXISTS features(
+// featuresDDL and featureInsertCols are the single source for the features
+// table shape — shared by CreateSchema, InsertFeatures and OrderByImportance
+// so the reorder step can never silently drop a newly added column.
+const featuresDDL = `(
   id         INTEGER PRIMARY KEY,
   name       TEXT NOT NULL,
   type       TEXT NOT NULL,
@@ -113,7 +114,13 @@ CREATE TABLE IF NOT EXISTS features(
   alt        TEXT,
   names      TEXT, -- JSON map of name:<lang> tags; "" when none
   wikidata   TEXT
-);
+)`
+
+const featureInsertCols = `name,type,lat,lon,importance,country,locality,alt,names,wikidata`
+
+func CreateSchema(db *sql.DB) error {
+	_, err := db.Exec(`
+CREATE TABLE IF NOT EXISTS features` + featuresDDL + `;
 CREATE VIRTUAL TABLE IF NOT EXISTS features_fts USING fts5(
   name, alt, locality, country,
   content='features', content_rowid='id',
@@ -132,7 +139,7 @@ func InsertFeatures(db *sql.DB, feats []Feature) error {
 		return err
 	}
 	defer tx.Rollback()
-	stmt, err := tx.Prepare(`INSERT INTO features(name,type,lat,lon,importance,country,locality,alt,names,wikidata) VALUES(?,?,?,?,?,?,?,?,?,?)`)
+	stmt, err := tx.Prepare(`INSERT INTO features(` + featureInsertCols + `) VALUES(?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
@@ -175,9 +182,17 @@ func PopulateRtree(db *sql.DB) error {
 func CreateAttributeIndexes(db *sql.DB) error {
 	_, err := db.Exec(`
 CREATE INDEX IF NOT EXISTS features_type_loc ON features(type, lat, lon, importance);
-CREATE INDEX IF NOT EXISTS features_prominent ON features(lat, lon, importance) WHERE importance >= 0.3;`)
+CREATE INDEX IF NOT EXISTS features_prominent ON features(lat, lon, importance) WHERE importance >= ` + prominentFloorSQL + `;`)
 	return err
 }
+
+// prominentFloor is /nearby's default importance cutoff AND the partial
+// index's predicate. They must match — Nearby's fast path writes the floor as
+// a SQL literal so the planner can prove features_prominent applies; a
+// mismatch silently falls back to the ~100x slower rtree scan.
+const prominentFloor = 0.3
+
+var prominentFloorSQL = strconv.FormatFloat(prominentFloor, 'g', -1, 64)
 
 // OrderByImportance rewrites features so rowids ascend by descending
 // importance. FTS5 streams matches in rowid order, so on such an index "the
@@ -187,21 +202,9 @@ CREATE INDEX IF NOT EXISTS features_prominent ON features(lat, lon, importance) 
 // snapshot ids). Stamps user_version=2, the marker NewIndex probes for.
 func OrderByImportance(db *sql.DB) error {
 	_, err := db.Exec(`
-CREATE TABLE features_ordered(
-  id         INTEGER PRIMARY KEY,
-  name       TEXT NOT NULL,
-  type       TEXT NOT NULL,
-  lat        REAL NOT NULL,
-  lon        REAL NOT NULL,
-  importance REAL NOT NULL,
-  country    TEXT,
-  locality   TEXT,
-  alt        TEXT,
-  names      TEXT,
-  wikidata   TEXT
-);
-INSERT INTO features_ordered(name,type,lat,lon,importance,country,locality,alt,names,wikidata)
-  SELECT name,type,lat,lon,importance,country,locality,alt,names,wikidata
+CREATE TABLE features_ordered` + featuresDDL + `;
+INSERT INTO features_ordered(` + featureInsertCols + `)
+  SELECT ` + featureInsertCols + `
   FROM features ORDER BY importance DESC;
 DROP TABLE features;
 ALTER TABLE features_ordered RENAME TO features;
@@ -253,9 +256,30 @@ var maxSearchCandidates = 1_000_000
 // lower it.
 var searchCandidateCap = 1000
 
+// probeCandidateCap bounds the exact-name probe on v2, deeper than the broad
+// cap because the probe's whole job is surviving crowds of more-important
+// names that merely contain the token ("Santa" the village vs the thousand
+// Santa Cruzes above it). ponytail: 5x headroom, eyeballed; raise if a real
+// exact name hides deeper.
+var probeCandidateCap = 5000
+
+// capsSearch reports whether searchRows may cap this query's FTS candidates.
+// The cap keeps the most important matches globally, so it must not apply
+// when a bbox could exclude all of them, nor when a Center would have pulled
+// a near-center minor match up from beyond the cap. Search's guard mirrors
+// this: whatever runs uncapped gets candidate-counted first.
+func (db *Index) capsSearch(sq SearchQuery) bool {
+	return db.ordered && sq.BBox == nil && sq.Center == nil
+}
+
+// ftsCandidates counts FTS matches, stopping at maxSearchCandidates+1: past
+// the cap the count can only change HOW MUCH too broad the query is, and a
+// full count of q=a's 53M matches costs ~12s where the bounded one is sub-s.
 func ftsCandidates(ctx context.Context, db *Index, match string) (int, error) {
 	var n int
-	err := db.QueryRowContext(ctx, `SELECT count(*) FROM features_fts WHERE features_fts MATCH ?`, match).Scan(&n)
+	err := db.QueryRowContext(ctx, `SELECT count(*) FROM (
+		SELECT 1 FROM features_fts WHERE features_fts MATCH ? LIMIT ?)`,
+		match, maxSearchCandidates+1).Scan(&n)
 	return n, err
 }
 
@@ -323,14 +347,18 @@ func Search(ctx context.Context, db *Index, sq SearchQuery) ([]Feature, error) {
 	// rows, and the blended ORDER BY forces scoring+joining+sorting every one
 	// before LIMIT — tens of seconds on the serialized driver. Probe the
 	// candidate count first (cheap); degrade to exact tokens, then to a typed
-	// error the handler maps to 422. Count errors fall through unguarded so a
-	// malformed MATCH still surfaces from the main query as before. A v2
-	// index needs no guard outside bbox queries: the capped path in
-	// searchRows never ranks more than searchCandidateCap rows.
-	if sq.BBox != nil || !db.ordered {
+	// error the handler maps to 422. A first-count error falls through
+	// unguarded so a malformed MATCH still surfaces from the main query as
+	// before. Capped queries need no guard: searchRows never ranks more than
+	// the cap there.
+	if !db.capsSearch(sq) {
 		if n, err := ftsCandidates(ctx, db, match); err == nil && n > maxSearchCandidates {
 			match = ftsQueryOpt(sq.Text, false)
-			if n, err = ftsCandidates(ctx, db, match); err != nil || n > maxSearchCandidates {
+			n, err = ftsCandidates(ctx, db, match)
+			if err != nil {
+				return nil, err
+			}
+			if n > maxSearchCandidates {
 				return nil, ErrQueryTooBroad
 			}
 		}
@@ -397,19 +425,23 @@ func namePhrase(q string) string {
 // by the exact-name probe, where bm25 would mis-rank.
 func searchRows(ctx context.Context, db *Index, match string, sq SearchQuery, limit int, withBM25 bool) ([]Feature, error) {
 	// On a v2 index rowids ascend by descending importance and FTS5 streams
-	// matches in rowid order, so the first searchCandidateCap matches ARE the
-	// cap most important ones — rank those instead of every candidate ("par"*
-	// has 5.5M, ~34s to score+join+sort; capped it's ~0.1s with identical top
-	// results: the deepest row the planet top-10 needed was #414).
-	// ponytail: bbox queries stay uncapped — a box may hold none of the top K.
-	capped := db.ordered && sq.BBox == nil
+	// matches in rowid order, so the first K matches ARE the K most important
+	// ones — rank those instead of every candidate ("par"* has 5.5M, ~34s to
+	// score+join+sort; capped it's ~0.1s with identical top results: the
+	// deepest row the planet top-10 needed was #414). capsSearch exempts
+	// bbox/center queries, whose winners may lie beyond the cap.
+	capped := db.capsSearch(sq)
 	from := `features_fts ft
 JOIN features f ON f.id = ft.rowid
 WHERE features_fts MATCH ?`
 	args := []any{match}
 	if capped {
+		depth := searchCandidateCap
+		if !withBM25 {
+			depth = probeCandidateCap // the exact-name probe needs crowd headroom
+		}
 		from = `(SELECT rowid, rank FROM features_fts WHERE features_fts MATCH ? LIMIT ` +
-			strconv.Itoa(searchCandidateCap) + `) ft
+			strconv.Itoa(depth) + `) ft
 JOIN features f ON f.id = ft.rowid`
 	} else if b := sq.BBox; b != nil {
 		from += ` AND f.lon BETWEEN ? AND ? AND f.lat BETWEEN ? AND ?`
@@ -486,6 +518,9 @@ func foldName(s string) string {
 // ~5° (e.g. open ocean). ponytail: pure nearest feature; "which admin area
 // contains this point" needs boundary polygons, which we don't index.
 func Reverse(ctx context.Context, db *Index, lat, lon float64, types []string) (*Feature, error) {
+	// The first rung (~550m) must stay above reverseImportanceWeight's pull
+	// reach sqrt(1e-5)≈0.0032° (~350m): a landmark just outside a smaller
+	// first rung could no longer outpull a mundane feature inside it.
 	for _, d := range []float64{0.005, 0.05, 0.25, 1.0, 5.0} {
 		f, err := nearestWithin(ctx, db, lat, lon, d, types)
 		if err != nil {
@@ -537,7 +572,7 @@ func Nearby(ctx context.Context, db *Index, lat, lon, radiusKm, minImportance fl
 	// node + summit station: "Gornergrat"); keep the better-ranked one.
 	var rows *sql.Rows
 	var err error
-	if (len(types) > 0 && db.typeIdx) || (len(types) == 0 && minImportance >= 0.3 && db.promIdx) {
+	if (len(types) > 0 && db.typeIdx) || (len(types) == 0 && minImportance >= prominentFloor && db.promIdx) {
 		// Btree fast path: the rtree box for radius=50 around a city holds
 		// ~1.1M candidates joined row-by-row just to keep the ~10k that pass
 		// the importance floor (~0.9s); a covering btree scans only the typed
@@ -553,9 +588,9 @@ func Nearby(ctx context.Context, db *Index, lat, lon, radiusKm, minImportance fl
 				args = append(args, t)
 			}
 		} else {
-			// The 0.3 literal (not a bind) lets the planner prove the partial
-			// index features_prominent (WHERE importance >= 0.3) applies.
-			inner = `importance >= 0.3 AND ` + inner
+			// The floor as a literal (not a bind) lets the planner prove the
+			// partial index features_prominent applies.
+			inner = `importance >= ` + prominentFloorSQL + ` AND ` + inner
 		}
 		args = append(args, lat-d, lat+d, lon-lonD, lon+lonD, minImportance,
 			lat, lat, lon, lon, k, d*d,
