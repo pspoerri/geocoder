@@ -253,3 +253,95 @@ func TestSearchTooBroadIsTyped(t *testing.T) {
 		t.Fatalf("err = %v, want ErrQueryTooBroad", err)
 	}
 }
+
+// On a v2 index (rowids descend by importance, user_version=2) broad queries
+// rank only the first searchCandidateCap FTS matches — which by construction
+// are the most important ones — and skip the candidate-count guard.
+func TestSearchCappedOnOrderedIndex(t *testing.T) {
+	// Inserted in importance-DESC order, as OrderByImportance guarantees.
+	db := indexOf(t, []Feature{
+		{Name: "Paris", Type: "city", Lat: 48.85, Lon: 2.35, Importance: 0.9},
+		{Name: "Parma", Type: "city", Lat: 44.80, Lon: 10.33, Importance: 0.6},
+		{Name: "Par", Type: "village", Lat: 50.35, Lon: -4.70, Importance: 0.3},
+		{Name: "Pariser Platz", Type: "poi", Lat: 52.516, Lon: 13.378, Importance: 0.2},
+	})
+	if _, err := db.Exec(`PRAGMA user_version = 2`); err != nil {
+		t.Fatal(err)
+	}
+	idx := NewIndex(db)
+	if !idx.ordered {
+		t.Fatal("NewIndex did not detect user_version=2")
+	}
+	oldCap, oldGuard := searchCandidateCap, maxSearchCandidates
+	searchCandidateCap, maxSearchCandidates = 2, 2
+	t.Cleanup(func() { searchCandidateCap, maxSearchCandidates = oldCap, oldGuard })
+
+	// All four match "par"*; the capped path considers only the 2 most
+	// important, plus the exact-name probe's "Par". No guard: 4 candidates > 2
+	// would have degraded to exact tokens on a v1 index.
+	res, err := Search(context.Background(), idx, SearchQuery{Text: "par", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, len(res))
+	for i, f := range res {
+		names[i] = f.Name
+	}
+	if len(res) != 3 || res[0].Name != "Par" {
+		t.Fatalf("capped search = %v, want [Par Paris Parma] (exact first, cap drops Pariser Platz)", names)
+	}
+	for _, f := range res {
+		if f.Name == "Pariser Platz" {
+			t.Fatalf("capped search leaked a beyond-cap row: %v", names)
+		}
+	}
+
+	// bbox queries bypass the cap (a box may hold none of the top K rows) and
+	// keep the guard: 4 candidates > 2 degrades to exact tokens → just "Par".
+	res, err = Search(context.Background(), idx, SearchQuery{Text: "par", Limit: 10, BBox: &[4]float64{-10, 45, 20, 55}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) != 1 || res[0].Name != "Par" {
+		t.Fatalf("bbox capped search = %+v, want just Par via the guard's exact fallback", res)
+	}
+}
+
+// OrderByImportance rewrites rowids into importance-DESC order and stamps
+// user_version=2; search results are unchanged afterwards.
+func TestOrderByImportance(t *testing.T) {
+	db := indexOf(t, []Feature{ // deliberately NOT in importance order
+		{Name: "Par", Type: "village", Lat: 50.35, Lon: -4.70, Importance: 0.3},
+		{Name: "Paris", Type: "city", Lat: 48.85, Lon: 2.35, Importance: 0.9},
+		{Name: "Parma", Type: "city", Lat: 44.80, Lon: 10.33, Importance: 0.6},
+	})
+	// Redo the build sequence with the ordering step in its real position:
+	// order first, then populate FTS/rtree from the final ids.
+	if _, err := db.Exec(`DELETE FROM features_fts; DELETE FROM features_rtree`); err != nil {
+		t.Fatal(err)
+	}
+	if err := OrderByImportance(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := PopulateFTS(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := PopulateRtree(db); err != nil {
+		t.Fatal(err)
+	}
+	var name string
+	if err := db.QueryRow(`SELECT name FROM features WHERE id = 1`).Scan(&name); err != nil {
+		t.Fatal(err)
+	}
+	if name != "Paris" {
+		t.Fatalf("rowid 1 = %q, want the most important row Paris", name)
+	}
+	idx := NewIndex(db)
+	if !idx.ordered {
+		t.Fatal("user_version=2 not stamped")
+	}
+	res, err := Search(context.Background(), idx, SearchQuery{Text: "parma", Limit: 5})
+	if err != nil || len(res) == 0 || res[0].Name != "Parma" {
+		t.Fatalf("search after reorder = %+v, %v", res, err)
+	}
+}

@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/url"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	_ "modernc.org/sqlite"
@@ -25,6 +26,7 @@ type Index struct {
 	*sql.DB
 	typeIdx bool // features_type_loc btree exists → typed reverse/nearby fast path
 	promIdx bool // features_prominent partial btree exists → nearby fast path
+	ordered bool // user_version >= 2: rowids descend by importance → capped search
 }
 
 // NewIndex wraps an opened database, probing for the optional b-tree indexes
@@ -32,6 +34,10 @@ type Index struct {
 // and the original query paths still work.
 func NewIndex(db *sql.DB) *Index {
 	idx := &Index{DB: db}
+	var version int
+	if db.QueryRow(`PRAGMA user_version`).Scan(&version) == nil {
+		idx.ordered = version >= 2
+	}
 	rows, err := db.Query(`SELECT name FROM sqlite_schema
 		WHERE type='index' AND name IN ('features_type_loc','features_prominent')`)
 	if err != nil {
@@ -111,7 +117,8 @@ CREATE TABLE IF NOT EXISTS features(
 CREATE VIRTUAL TABLE IF NOT EXISTS features_fts USING fts5(
   name, alt, locality, country,
   content='features', content_rowid='id',
-  tokenize="unicode61 remove_diacritics 2"
+  tokenize="unicode61 remove_diacritics 2",
+  prefix='1 2 3'
 );
 CREATE VIRTUAL TABLE IF NOT EXISTS features_rtree USING rtree(
   id, minLat, maxLat, minLon, maxLon
@@ -172,6 +179,36 @@ CREATE INDEX IF NOT EXISTS features_prominent ON features(lat, lon, importance) 
 	return err
 }
 
+// OrderByImportance rewrites features so rowids ascend by descending
+// importance. FTS5 streams matches in rowid order, so on such an index "the
+// first K matches" are "the K most important matches" — what lets searchRows
+// cap broad queries instead of ranking millions of candidates. Must run after
+// importance/country are final and before PopulateFTS/PopulateRtree (both
+// snapshot ids). Stamps user_version=2, the marker NewIndex probes for.
+func OrderByImportance(db *sql.DB) error {
+	_, err := db.Exec(`
+CREATE TABLE features_ordered(
+  id         INTEGER PRIMARY KEY,
+  name       TEXT NOT NULL,
+  type       TEXT NOT NULL,
+  lat        REAL NOT NULL,
+  lon        REAL NOT NULL,
+  importance REAL NOT NULL,
+  country    TEXT,
+  locality   TEXT,
+  alt        TEXT,
+  names      TEXT,
+  wikidata   TEXT
+);
+INSERT INTO features_ordered(name,type,lat,lon,importance,country,locality,alt,names,wikidata)
+  SELECT name,type,lat,lon,importance,country,locality,alt,names,wikidata
+  FROM features ORDER BY importance DESC;
+DROP TABLE features;
+ALTER TABLE features_ordered RENAME TO features;
+PRAGMA user_version = 2;`)
+	return err
+}
+
 // importanceWeight blends BM25 relevance with the precomputed importance
 // score. bm25() returns lower-is-better; subtracting importance pulls
 // prominent places up. ponytail: tuned by eye; expose as a flag when a real
@@ -205,8 +242,16 @@ var ErrQueryTooBroad = errors.New("query too broad: add more characters")
 // maxSearchCandidates caps how many FTS candidate rows the ranked search will
 // score and sort. Ranking cost is linear in candidates (~34s for the 5.5M of
 // "par"* on the planet index); counting them first is ~100x cheaper than
-// ranking them. ponytail: a var only so tests can lower it.
+// ranking them. Only guards v1 indexes and bbox queries — elsewhere the v2
+// capped path makes broad queries cheap. ponytail: a var only so tests can
+// lower it.
 var maxSearchCandidates = 1_000_000
+
+// searchCandidateCap is how many rowid-ordered FTS matches the v2 capped path
+// reranks. Planet-verified headroom: the deepest candidate the top-10 for
+// "paris"*/"zur"* actually needed was #414. ponytail: a var only so tests can
+// lower it.
+var searchCandidateCap = 1000
 
 func ftsCandidates(ctx context.Context, db *Index, match string) (int, error) {
 	var n int
@@ -279,11 +324,15 @@ func Search(ctx context.Context, db *Index, sq SearchQuery) ([]Feature, error) {
 	// before LIMIT — tens of seconds on the serialized driver. Probe the
 	// candidate count first (cheap); degrade to exact tokens, then to a typed
 	// error the handler maps to 422. Count errors fall through unguarded so a
-	// malformed MATCH still surfaces from the main query as before.
-	if n, err := ftsCandidates(ctx, db, match); err == nil && n > maxSearchCandidates {
-		match = ftsQueryOpt(sq.Text, false)
-		if n, err = ftsCandidates(ctx, db, match); err != nil || n > maxSearchCandidates {
-			return nil, ErrQueryTooBroad
+	// malformed MATCH still surfaces from the main query as before. A v2
+	// index needs no guard outside bbox queries: the capped path in
+	// searchRows never ranks more than searchCandidateCap rows.
+	if sq.BBox != nil || !db.ordered {
+		if n, err := ftsCandidates(ctx, db, match); err == nil && n > maxSearchCandidates {
+			match = ftsQueryOpt(sq.Text, false)
+			if n, err = ftsCandidates(ctx, db, match); err != nil || n > maxSearchCandidates {
+				return nil, ErrQueryTooBroad
+			}
 		}
 	}
 
@@ -347,15 +396,32 @@ func namePhrase(q string) string {
 // ranked query); without it, rows order by importance (+proximity) alone — used
 // by the exact-name probe, where bm25 would mis-rank.
 func searchRows(ctx context.Context, db *Index, match string, sq SearchQuery, limit int, withBM25 bool) ([]Feature, error) {
-	where := "features_fts MATCH ?"
+	// On a v2 index rowids ascend by descending importance and FTS5 streams
+	// matches in rowid order, so the first searchCandidateCap matches ARE the
+	// cap most important ones — rank those instead of every candidate ("par"*
+	// has 5.5M, ~34s to score+join+sort; capped it's ~0.1s with identical top
+	// results: the deepest row the planet top-10 needed was #414).
+	// ponytail: bbox queries stay uncapped — a box may hold none of the top K.
+	capped := db.ordered && sq.BBox == nil
+	from := `features_fts ft
+JOIN features f ON f.id = ft.rowid
+WHERE features_fts MATCH ?`
 	args := []any{match}
-	if b := sq.BBox; b != nil {
-		where += " AND f.lon BETWEEN ? AND ? AND f.lat BETWEEN ? AND ?"
+	if capped {
+		from = `(SELECT rowid, rank FROM features_fts WHERE features_fts MATCH ? LIMIT ` +
+			strconv.Itoa(searchCandidateCap) + `) ft
+JOIN features f ON f.id = ft.rowid`
+	} else if b := sq.BBox; b != nil {
+		from += ` AND f.lon BETWEEN ? AND ? AND f.lat BETWEEN ? AND ?`
 		args = append(args, b[0], b[2], b[1], b[3])
 	}
 	order := "- ? * f.importance"
 	if withBM25 {
-		order = "bm25(features_fts) " + order
+		if capped {
+			order = "ft.rank " + order // rank == bm25() for a plain FTS5 table
+		} else {
+			order = "bm25(features_fts) " + order
+		}
 	}
 	args = append(args, importanceWeight)
 	if c := sq.Center; c != nil {
@@ -366,9 +432,7 @@ func searchRows(ctx context.Context, db *Index, match string, sq SearchQuery, li
 	args = append(args, limit)
 
 	rows, err := db.QueryContext(ctx, `SELECT `+featureCols+`
-FROM features_fts ft
-JOIN features f ON f.id = ft.rowid
-WHERE `+where+`
+FROM `+from+`
 ORDER BY `+order+`
 LIMIT ?`, args...)
 	if err != nil {

@@ -68,6 +68,10 @@ func build(args []string) {
 	if err := fillCountry(db); err != nil {
 		log.Fatalf("fill country: %v", err)
 	}
+	log.Printf("ordering features by importance ...")
+	if err := OrderByImportance(db); err != nil {
+		log.Fatalf("order by importance: %v", err)
+	}
 	if err := PopulateFTS(db); err != nil {
 		log.Fatalf("populate fts: %v", err)
 	}

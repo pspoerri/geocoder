@@ -69,6 +69,23 @@ go build -o geocoder .
 `build-planet.sh` does steps 1–4 (download included) resumably for the whole
 planet.
 
+New builds produce a **v2 index**: features are stored in importance order
+and the FTS table carries `prefix='1 2 3'` indexes, which lets the server
+rank broad prefix queries ("par", even "a") from a capped candidate set in
+milliseconds instead of scoring millions of rows. The server detects the
+index generation at startup, so v1 files keep working — broad queries there
+are guarded (degraded to exact-token matching, or 422 when still too broad).
+
+An existing v1 index can pick up the **spatial fast paths** (typed
+`/reverse`, filtered `/nearby`) without a rebuild — adds ~11GB, takes
+minutes, and the server uses the indexes automatically on next start:
+
+```bash
+sqlite3 geocoder.sqlite \
+  "CREATE INDEX IF NOT EXISTS features_type_loc ON features(type, lat, lon, importance);
+   CREATE INDEX IF NOT EXISTS features_prominent ON features(lat, lon, importance) WHERE importance >= 0.3;"
+```
+
 The osmium filter list is tunable — widen the `nw/...` tags to index more POI
 categories, or drop `w/highway` to shed street-level rows if the index trends
 over budget.
