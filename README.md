@@ -4,10 +4,23 @@ Forward geocoding (`/search`) + timezone (`/timezone`) over a compact
 SQLite/FTS5 index built from OpenStreetMap. One static Go binary, three Go
 deps, no cgo.
 
-- `GET /search?q=&limit=&center=&bbox=&lang=` → ranked `[{name,type,lat,lon,importance,country,locality,place_name,timezone,zoom,bbox}]`
+- `GET /search?q=&limit=&center=&bbox=&lang=` → ranked `[{name,type,lat,lon,importance,country,locality,place_name,timezone,zoom,bbox,osm_id,wikidata,...}]`
 - `GET /reverse?lat=&lon=&type=&lang=` → nearest named feature `{name,type,lat,lon,...,place_name,timezone,zoom,bbox}`
-- `GET /nearby?lat=&lon=&radius=&min_importance=&type=&limit=&lang=` → prominent features around a point `[{...,distance_m}]`
+- `GET /nearby?lat=&lon=&radius=&min_importance=&type=&limit=&lang=&exclude=` → prominent features around a point `[{...,distance_m}]`
 - `GET /timezone?lat=&lon=` → `{timezone}`
+
+`?lang=xx` localizes: `name` becomes the `name:xx` value when OSM has one
+(native otherwise; the full `names` map and `name_en` always travel in the row
+so clients can pick their own), and `country_name` renders the ISO `country`
+code in that language ("Suisse", "Schweiz" — English without `lang`), sourced
+from the indexed `place=country` features themselves. Rows carry two stable,
+rebuild-proof identifiers: `osm_id` ("n"/"w" + OSM id; indexes built before
+the column simply omit it) and `wikidata` (QID) where OSM has one — use them
+for exact matching instead of name heuristics. `/search` collapses duplicate
+rows (same Wikidata entity, or same folded name within ~5 km and not in
+different localities) so a place mapped as node + boundary + station appears
+once. `/nearby?exclude=n123,w456` drops rows by `osm_id` — typically the
+feature the query point came from.
 
 `place_name` is the formatted `"Name, Locality, Country"` label. Every result
 carries a `zoom` hint (suggested map zoom for the feature's type: country 5 …

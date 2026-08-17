@@ -9,6 +9,7 @@ import (
 	"math"
 	"net/url"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -27,6 +28,7 @@ type Index struct {
 	typeIdx bool // features_type_loc btree exists → typed reverse/nearby fast path
 	promIdx bool // features_prominent partial btree exists → nearby fast path
 	ordered bool // user_version >= 2: rowids descend by importance → capped search
+	hasOSM  bool // osm column exists → stable ids in responses, /nearby ?exclude=
 }
 
 // NewIndex wraps an opened database, probing for the optional b-tree indexes
@@ -37,6 +39,10 @@ func NewIndex(db *sql.DB) *Index {
 	var version int
 	if db.QueryRow(`PRAGMA user_version`).Scan(&version) == nil {
 		idx.ordered = version >= 2
+	}
+	var n int
+	if db.QueryRow(`SELECT count(*) FROM pragma_table_info('features') WHERE name = 'osm'`).Scan(&n) == nil {
+		idx.hasOSM = n > 0
 	}
 	rows, err := db.Query(`SELECT name FROM sqlite_schema
 		WHERE type='index' AND name IN ('features_type_loc','features_prominent')`)
@@ -113,10 +119,11 @@ const featuresDDL = `(
   locality   TEXT,
   alt        TEXT,
   names      TEXT, -- JSON map of name:<lang> tags; "" when none
-  wikidata   TEXT
+  wikidata   TEXT,
+  osm        TEXT -- "n"/"w" + OSM id; stable across rebuilds, unlike rowid
 )`
 
-const featureInsertCols = `name,type,lat,lon,importance,country,locality,alt,names,wikidata`
+const featureInsertCols = `name,type,lat,lon,importance,country,locality,alt,names,wikidata,osm`
 
 func CreateSchema(db *sql.DB) error {
 	_, err := db.Exec(`
@@ -139,7 +146,7 @@ func InsertFeatures(db *sql.DB, feats []Feature) error {
 		return err
 	}
 	defer tx.Rollback()
-	stmt, err := tx.Prepare(`INSERT INTO features(` + featureInsertCols + `) VALUES(?,?,?,?,?,?,?,?,?,?)`)
+	stmt, err := tx.Prepare(`INSERT INTO features(` + featureInsertCols + `) VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
@@ -150,7 +157,7 @@ func InsertFeatures(db *sql.DB, feats []Feature) error {
 			b, _ := json.Marshal(f.Names)
 			names = string(b)
 		}
-		if _, err := stmt.Exec(f.Name, f.Type, f.Lat, f.Lon, f.Importance, f.Country, f.Locality, f.Alt, names, f.Wikidata); err != nil {
+		if _, err := stmt.Exec(f.Name, f.Type, f.Lat, f.Lon, f.Importance, f.Country, f.Locality, f.Alt, names, f.Wikidata, f.OSM); err != nil {
 			return err
 		}
 	}
@@ -298,15 +305,24 @@ func isNumeric(s string) bool {
 // rowScanner is satisfied by both *sql.Row and *sql.Rows.
 type rowScanner interface{ Scan(...any) error }
 
-// featureCols is the shared SELECT projection scanFeature expects.
-const featureCols = `f.name, f.type, f.lat, f.lon, f.importance, f.country, f.locality, f.names`
+// featureCols is the shared SELECT projection scanFeature expects; cols()
+// appends the osm column when the file has it (older indexes don't), so one
+// binary serves both generations.
+const featureCols = `f.name, f.type, f.lat, f.lon, f.importance, f.country, f.locality, f.names, f.wikidata`
 
-// scanFeature reads a featureCols row, decoding the localized-name JSON and
+func (db *Index) cols() string {
+	if db.hasOSM {
+		return featureCols + `, f.osm`
+	}
+	return featureCols + `, ''`
+}
+
+// scanFeature reads a cols() row, decoding the localized-name JSON and
 // deriving NameEn (== Names["en"]) so callers get both for free.
 func scanFeature(s rowScanner) (Feature, error) {
 	var f Feature
 	var names string
-	if err := s.Scan(&f.Name, &f.Type, &f.Lat, &f.Lon, &f.Importance, &f.Country, &f.Locality, &names); err != nil {
+	if err := s.Scan(&f.Name, &f.Type, &f.Lat, &f.Lon, &f.Importance, &f.Country, &f.Locality, &names, &f.Wikidata, &f.OSM); err != nil {
 		return f, err
 	}
 	if names != "" {
@@ -365,7 +381,8 @@ func Search(ctx context.Context, db *Index, sq SearchQuery) ([]Feature, error) {
 	}
 
 	// The broad ranked result: prefix-matched, scored by bm25 + importance.
-	main, err := searchRows(ctx, db, match, sq, limit, true)
+	// 2x over-fetch feeds the duplicate collapse below without emptying the page.
+	main, err := searchRows(ctx, db, match, sq, 2*limit, true)
 	if err != nil {
 		return nil, err
 	}
@@ -385,13 +402,13 @@ func Search(ctx context.Context, db *Index, sq SearchQuery) ([]Feature, error) {
 	exact, _ := searchRows(ctx, db, namePhrase(sq.Text), sq, 20, false)
 
 	out := make([]Feature, 0, limit)
-	seen := map[exactKey]bool{}
 	add := func(f Feature) {
-		k := exactKey{f.Name, f.Lat, f.Lon}
-		if !seen[k] {
-			seen[k] = true
-			out = append(out, f)
+		for _, g := range out {
+			if sameFeature(f, g) {
+				return // keep the earlier (better-ranked) row
+			}
 		}
+		out = append(out, f)
 	}
 	for _, f := range exact {
 		if foldName(f.Name) == fq {
@@ -407,9 +424,25 @@ func Search(ctx context.Context, db *Index, sq SearchQuery) ([]Feature, error) {
 	return out, nil
 }
 
-type exactKey struct {
-	name     string
-	lat, lon float64
+// sameFeature reports whether two result rows describe one real-world thing.
+// OSM often carries a place several times (settlement node, boundary way,
+// same-named station/POIs), and a ranked list should show it once: the same
+// Wikidata entity, or the same folded name within ~5 km, is a duplicate.
+// Distinct same-named places (Paris TX vs Paris) sit far apart or differ in
+// locality. ponytail: planar 5 km, eyeballed; O(n²) over ≤ ~100 rows.
+func sameFeature(a, b Feature) bool {
+	if a.Wikidata != "" && a.Wikidata == b.Wikidata {
+		return true
+	}
+	if foldName(a.Name) != foldName(b.Name) {
+		return false
+	}
+	if a.Locality != "" && b.Locality != "" && a.Locality != b.Locality {
+		return false // e.g. same-named streets in adjacent villages
+	}
+	dy := (a.Lat - b.Lat) * 111
+	dx := (a.Lon - b.Lon) * 111 * math.Cos(a.Lat*math.Pi/180)
+	return dy*dy+dx*dx < 5*5
 }
 
 // namePhrase builds an FTS5 column-scoped phrase that matches features whose
@@ -463,7 +496,7 @@ JOIN features f ON f.id = ft.rowid`
 	}
 	args = append(args, limit)
 
-	rows, err := db.QueryContext(ctx, `SELECT `+featureCols+`
+	rows, err := db.QueryContext(ctx, `SELECT `+db.cols()+`
 FROM `+from+`
 ORDER BY `+order+`
 LIMIT ?`, args...)
@@ -553,7 +586,9 @@ const nearbyDistanceWeight = 25.0
 // least minImportance, ranked by importance − weight·dist² and annotated with
 // DistanceM. The importance floor is what makes "what's around Zermatt" return
 // villages and the Matterhorn instead of a wall of benches and streets.
-func Nearby(ctx context.Context, db *Index, lat, lon, radiusKm, minImportance float64, types []string, limit int) ([]Feature, error) {
+// exclude drops rows by OSM id — "around Zermatt" without Zermatt itself —
+// and is a no-op on index files predating the osm column.
+func Nearby(ctx context.Context, db *Index, lat, lon, radiusKm, minImportance float64, types []string, limit int, exclude ...string) ([]Feature, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 10
 	}
@@ -596,7 +631,7 @@ func Nearby(ctx context.Context, db *Index, lat, lon, radiusKm, minImportance fl
 			lat, lat, lon, lon, k, d*d,
 			nearbyDistanceWeight, lat, lat, lon, lon, k, 2*limit,
 			nearbyDistanceWeight, lat, lat, lon, lon, k, 2*limit)
-		rows, err = db.QueryContext(ctx, `SELECT `+featureCols+`
+		rows, err = db.QueryContext(ctx, `SELECT `+db.cols()+`
 FROM features f
 WHERE f.id IN (
   SELECT id FROM features
@@ -617,7 +652,7 @@ LIMIT ?`, args...)
 			}
 		}
 		args = append(args, nearbyDistanceWeight, lat, lat, lon, lon, k, 2*limit)
-		rows, err = db.QueryContext(ctx, `SELECT `+featureCols+`
+		rows, err = db.QueryContext(ctx, `SELECT `+db.cols()+`
 FROM features_rtree r JOIN features f ON f.id = r.id
 WHERE `+where+`
 ORDER BY f.importance - ? * `+dist+` DESC
@@ -633,6 +668,9 @@ LIMIT ?`, args...)
 		f, err := scanFeature(rows)
 		if err != nil {
 			return nil, err
+		}
+		if f.OSM != "" && slices.Contains(exclude, f.OSM) {
+			continue
 		}
 		if n := foldName(f.Name); seen[n] {
 			continue
@@ -667,7 +705,7 @@ func nearestWithin(ctx context.Context, db *Index, lat, lon, d float64, types []
 		}
 		args = append(args, lat-d, lat+d, lon-d, lon+d, lat, lat, lon, lon, k, reverseImportanceWeight)
 		row = db.QueryRowContext(ctx, `
-SELECT `+featureCols+` FROM features f WHERE f.id = (
+SELECT `+db.cols()+` FROM features f WHERE f.id = (
   SELECT id FROM features
   WHERE type IN (?`+strings.Repeat(`,?`, len(types)-1)+`) AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?
   ORDER BY (lat-?)*(lat-?) + (lon-?)*(lon-?)*? - ? * importance
@@ -683,7 +721,7 @@ SELECT `+featureCols+` FROM features f WHERE f.id = (
 		}
 		args = append(args, lat, lat, lon, lon, k, reverseImportanceWeight)
 		row = db.QueryRowContext(ctx, `
-SELECT `+featureCols+`
+SELECT `+db.cols()+`
 FROM features_rtree r JOIN features f ON f.id = r.id
 WHERE `+where+`
 ORDER BY (f.lat-?)*(f.lat-?) + (f.lon-?)*(f.lon-?)*? - ? * f.importance
@@ -697,4 +735,39 @@ LIMIT 1`, args...)
 		return nil, err
 	}
 	return &f, nil
+}
+
+// LoadCountryNames maps ISO code → localized country names ("" → the feature's
+// primary name) from the indexed place=country features, letting responses say
+// "Switzerland"/"Schweiz" instead of "CH" in any language OSM carries — no
+// bundled translation table. Highest-importance feature wins per code. Needs
+// the features_type_loc btree; without it (a planet-scale table scan at
+// startup) we return nil and labels keep the bare code.
+func LoadCountryNames(db *Index) (map[string]map[string]string, error) {
+	if !db.typeIdx {
+		return nil, nil
+	}
+	rows, err := db.Query(`SELECT country, name, names FROM features
+		WHERE type = 'country' AND country <> '' ORDER BY importance DESC`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	m := map[string]map[string]string{}
+	for rows.Next() {
+		var cc, name, names string
+		if err := rows.Scan(&cc, &name, &names); err != nil {
+			return nil, err
+		}
+		if _, ok := m[cc]; ok {
+			continue
+		}
+		nm := map[string]string{}
+		if names != "" {
+			json.Unmarshal([]byte(names), &nm)
+		}
+		nm[""] = name
+		m[cc] = nm
+	}
+	return m, rows.Err()
 }

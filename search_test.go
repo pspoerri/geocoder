@@ -355,3 +355,36 @@ func TestOrderByImportance(t *testing.T) {
 		t.Fatalf("search after reorder = %+v, %v", res, err)
 	}
 }
+
+// Search collapses rows that describe one real-world thing (shared Wikidata
+// QID, or same folded name within ~5 km) while keeping genuinely distinct
+// same-named places: a far-away namesake, or same-named streets in adjacent
+// villages (different locality).
+func TestSearchCollapsesDuplicates(t *testing.T) {
+	db := indexOf(t, []Feature{
+		{Name: "Zermatt", Type: "village", Lat: 46.0207, Lon: 7.7491, Importance: 0.7, Wikidata: "Q49290", OSM: "n1"},
+		{Name: "Zermatt", Type: "poi", Lat: 46.0210, Lon: 7.7495, Importance: 0.6, Wikidata: "Q49290", OSM: "w2"},
+		{Name: "Zermatt", Type: "poi", Lat: 46.0290, Lon: 7.7491, Importance: 0.5, Locality: "Zermatt", OSM: "n3"}, // station, ~1 km
+		{Name: "Zermatt", Type: "hamlet", Lat: 47.5, Lon: 8.5, Importance: 0.4, OSM: "n4"},                         // far namesake: kept
+		{Name: "Bahnhofstrasse", Type: "street", Lat: 46.0670, Lon: 7.7780, Importance: 0.18, Locality: "Täsch", OSM: "w5"},
+		{Name: "Bahnhofstrasse", Type: "street", Lat: 46.0990, Lon: 7.7828, Importance: 0.18, Locality: "Randa", OSM: "w6"},
+	})
+	res, err := Search(context.Background(), NewIndex(db), SearchQuery{Text: "Zermatt", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) != 2 {
+		t.Fatalf("want village + far namesake, got %d rows: %v", len(res), res)
+	}
+	if res[0].Type != "village" || res[0].OSM != "n1" {
+		t.Fatalf("best-ranked duplicate should survive, got %+v", res[0])
+	}
+
+	res, err = Search(context.Background(), NewIndex(db), SearchQuery{Text: "Bahnhofstrasse", Limit: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) != 2 {
+		t.Fatalf("same-named streets in different localities must both survive, got %v", res)
+	}
+}

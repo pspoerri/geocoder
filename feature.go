@@ -8,22 +8,24 @@ import (
 // Feature is one geocodable place/POI/street. Timezone and PlaceName are filled
 // at query time (search/reverse), not by the indexer.
 type Feature struct {
-	Name       string            `json:"name"`
-	NameEn     string            `json:"name_en,omitempty"` // == Names["en"]; derived at query time
-	Names      map[string]string `json:"names,omitempty"`   // every name:<lang> tag, lang -> value
-	Type       string            `json:"type"`
-	Lat        float64           `json:"lat"`
-	Lon        float64           `json:"lon"`
-	Importance float64           `json:"importance"`
-	Country    string            `json:"country,omitempty"`
-	Locality   string            `json:"locality,omitempty"`
-	PlaceName  string            `json:"place_name,omitempty"` // "Name, Locality, Country"; built at query time
-	Alt        string            `json:"-"`                    // localized names + int_name, joined; searched, not shown
-	Wikidata   string            `json:"-"`                    // Wikidata QID (e.g. Q243); joins prominence at build, not shown
-	Timezone   string            `json:"timezone,omitempty"`
-	DistanceM  float64           `json:"distance_m,omitempty"` // metres from the query point; /nearby only
-	Zoom       int               `json:"zoom,omitempty"` // suggested map zoom for this feature; filled at query time
-	BBox       *[4]float64       `json:"bbox,omitempty"` // minLon,minLat,maxLon,maxLat sized to Zoom; filled at query time
+	Name        string            `json:"name"`
+	NameEn      string            `json:"name_en,omitempty"` // == Names["en"]; derived at query time
+	Names       map[string]string `json:"names,omitempty"`   // every name:<lang> tag, lang -> value
+	Type        string            `json:"type"`
+	Lat         float64           `json:"lat"`
+	Lon         float64           `json:"lon"`
+	Importance  float64           `json:"importance"`
+	Country     string            `json:"country,omitempty"`      // ISO-3166 alpha-2 code
+	CountryName string            `json:"country_name,omitempty"` // country in ?lang= (or English); query time
+	Locality    string            `json:"locality,omitempty"`
+	PlaceName   string            `json:"place_name,omitempty"` // "Name, Locality, Country"; built at query time
+	Alt         string            `json:"-"`                    // localized names + int_name, joined; searched, not shown
+	Wikidata    string            `json:"wikidata,omitempty"`   // Wikidata QID (e.g. Q243); a stable cross-rebuild key
+	OSM         string            `json:"osm_id,omitempty"`     // OSM id, "n"/"w" + numeric id; stable cross-rebuild key
+	Timezone    string            `json:"timezone,omitempty"`
+	DistanceM   float64           `json:"distance_m,omitempty"` // metres from the query point; /nearby only
+	Zoom        int               `json:"zoom,omitempty"`       // suggested map zoom for this feature; filled at query time
+	BBox        *[4]float64       `json:"bbox,omitempty"`       // minLon,minLat,maxLon,maxLat sized to Zoom; filled at query time
 }
 
 // typeZoom is the map zoom a client should jump to when centering on a feature
@@ -52,15 +54,18 @@ func (f *Feature) setZoomBBox() {
 }
 
 // setPlaceName builds the human-readable "Name, Locality, Country" label shown
-// to callers, dropping a locality that just repeats the name. Country is the
-// 2-letter code we carry (no full-name table). Call after localize so it uses
-// the displayed name. ponytail: comma-join, not a locale-aware address formatter.
+// to callers, dropping a locality that just repeats the name. Uses the localized
+// country name when localize resolved one, else the 2-letter code. Call after
+// localize. ponytail: comma-join, not a locale-aware address formatter.
 func (f *Feature) setPlaceName() {
 	parts := []string{f.Name}
 	if f.Locality != "" && f.Locality != f.Name {
 		parts = append(parts, f.Locality)
 	}
-	if f.Country != "" {
+	switch {
+	case f.CountryName != "":
+		parts = append(parts, f.CountryName)
+	case f.Country != "":
 		parts = append(parts, f.Country)
 	}
 	f.PlaceName = strings.Join(parts, ", ")

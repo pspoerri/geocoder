@@ -21,6 +21,14 @@ import (
 // finder is set once at startup; lookups are concurrency-safe reads.
 var finder tzf.F
 
+// tzCountry (timezone → ISO country) and countryNames (ISO country →
+// localized names, loaded from the index's own place=country features) are
+// set once at startup; read-only afterwards.
+var (
+	tzCountry    map[string]string
+	countryNames map[string]map[string]string
+)
+
 //go:embed index.html
 var indexHTML []byte
 
@@ -39,6 +47,10 @@ func serve(args []string) {
 	db, err := OpenReadOnlyIndex(*indexPath)
 	if err != nil {
 		log.Fatalf("open index %s: %v", *indexPath, err)
+	}
+	tzCountry = zoneCountry()
+	if countryNames, err = LoadCountryNames(db); err != nil {
+		log.Printf("country names unavailable (%v); labels keep ISO codes", err)
 	}
 
 	http.HandleFunc("/", indexHandler)
@@ -153,10 +165,7 @@ func searchHandler(db *Index) http.HandlerFunc {
 		}
 		lang := query.Get("lang")
 		for i := range res {
-			res[i].Timezone = finder.GetTimezoneName(res[i].Lon, res[i].Lat)
-			localize(&res[i], lang)
-			res[i].setPlaceName()
-			res[i].setZoomBBox()
+			present(&res[i], lang)
 		}
 		writeJSON(w, res)
 	}
@@ -185,15 +194,13 @@ func reverseHandler(db *Index) http.HandlerFunc {
 			return
 		}
 		f.Timezone = finder.GetTimezoneName(lon, lat) // timezone of the queried point
-		localize(f, r.URL.Query().Get("lang"))
-		f.setPlaceName()
-		f.setZoomBBox()
+		present(f, r.URL.Query().Get("lang"))
 		writeJSON(w, f)
 	}
 }
 
 // nearbyHandler lists prominent features around a point, nearest-prominent
-// first: /nearby?lat=&lon=&radius=10&min_importance=0.3&type=&limit=&lang=.
+// first: /nearby?lat=&lon=&radius=10&min_importance=0.3&type=&limit=&lang=&exclude=.
 // radius is km. The default min_importance keeps hamlets, villages and
 // Wikidata-backed POIs (peaks, passes) and drops plain streets/benches;
 // pass min_importance=0 for everything.
@@ -224,17 +231,17 @@ func nearbyHandler(db *Index) http.HandlerFunc {
 		limit, _ := strconv.Atoi(q.Get("limit"))
 		ctx, cancel := context.WithTimeout(r.Context(), queryTimeout)
 		defer cancel()
-		res, err := Nearby(ctx, db, lat, lon, radius, minImp, splitTypes(q.Get("type")), limit)
+		// ?exclude=n123,w456 drops rows by osm_id — typically the feature the
+		// query point came from, so "around X" doesn't lead with X itself.
+		res, err := Nearby(ctx, db, lat, lon, radius, minImp, splitTypes(q.Get("type")), limit,
+			splitTypes(q.Get("exclude"))...)
 		if err != nil {
 			writeQueryError(w, r, "nearby", err)
 			return
 		}
 		lang := q.Get("lang")
 		for i := range res {
-			res[i].Timezone = finder.GetTimezoneName(res[i].Lon, res[i].Lat)
-			localize(&res[i], lang)
-			res[i].setPlaceName()
-			res[i].setZoomBBox()
+			present(&res[i], lang)
 		}
 		if res == nil {
 			res = []Feature{} // empty area → [], not null
@@ -333,11 +340,38 @@ func splitTypes(s string) []string {
 
 // localize swaps the displayed name to the caller's language (?lang=xx) when
 // that name:<lang> exists, leaving the local name otherwise. names/name_en
-// still travel in the response, so a client can override the choice.
+// still travel in the response, so a client can override the choice. The
+// country code is resolved to a display name in the same language when the
+// index carries one (English, then the OSM primary name, as fallbacks).
 func localize(f *Feature, lang string) {
 	if lang != "" && f.Names[lang] != "" {
 		f.Name = f.Names[lang]
 	}
+	if cn := countryNames[f.Country]; cn != nil {
+		switch {
+		case lang != "" && cn[lang] != "":
+			f.CountryName = cn[lang]
+		case cn["en"] != "":
+			f.CountryName = cn["en"]
+		default:
+			f.CountryName = cn[""]
+		}
+	}
+}
+
+// present finalizes a row for the response: timezone (kept if the handler set
+// one), a timezone→country fallback for rows the build left countryless,
+// localized name/country, the display label, and the zoom/bbox hints.
+func present(f *Feature, lang string) {
+	if f.Timezone == "" {
+		f.Timezone = finder.GetTimezoneName(f.Lon, f.Lat)
+	}
+	if f.Country == "" {
+		f.Country = tzCountry[f.Timezone]
+	}
+	localize(f, lang)
+	f.setPlaceName()
+	f.setZoomBBox()
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

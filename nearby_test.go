@@ -85,3 +85,33 @@ func TestNearby(t *testing.T) {
 		t.Fatalf("floor 0 = %d results, want 5", len(res))
 	}
 }
+
+// ?exclude= drops rows by stable OSM id — so "around Zermatt" queried at
+// Zermatt's own coordinates doesn't lead with Zermatt itself.
+func TestNearbyExclude(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "nbx.sqlite")
+	db, err := OpenIndex(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := CreateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := InsertFeatures(db, []Feature{
+		{Name: "Zermatt", Type: "village", Lat: 46.0207, Lon: 7.7491, Importance: 0.5, OSM: "n1"},
+		{Name: "Matterhorn", Type: "poi", Lat: 45.9766, Lon: 7.6585, Importance: 0.9, OSM: "n2"},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := PopulateRtree(db); err != nil {
+		t.Fatal(err)
+	}
+	res, err := Nearby(context.Background(), NewIndex(db), 46.0207, 7.7491, 10, 0.3, nil, 10, "n1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) != 1 || res[0].OSM != "n2" {
+		t.Fatalf("want only the Matterhorn (n1 excluded, osm ids round-tripped), got %v", res)
+	}
+}

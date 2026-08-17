@@ -116,8 +116,15 @@ func nodeFeature(n *osm.Node) (Feature, bool) {
 		Name: name, NameEn: names["en"], Names: names, Type: typ, Lat: n.Lat, Lon: n.Lon,
 		Importance: importance(typ, atoi(tags["population"]), tags["wikidata"] != ""),
 		Country:    tags["addr:country"], Locality: tags["addr:city"],
-		Alt: alt, Wikidata: tags["wikidata"],
+		Alt: alt, Wikidata: tags["wikidata"], OSM: osmID("n", int64(n.ID)),
 	}, true
+}
+
+// osmID renders a stable OSM identifier ("n240109189", "w38240000") clients
+// can match exactly across rebuilds — unlike rowids, which OrderByImportance
+// reassigns every build.
+func osmID(kind string, id int64) string {
+	return kind + strconv.FormatInt(id, 10)
 }
 
 func wayFeature(w *osm.Way) (Feature, bool) {
@@ -139,7 +146,7 @@ func wayFeature(w *osm.Way) (Feature, bool) {
 		Name: name, NameEn: names["en"], Names: names, Type: typ, Lat: lat, Lon: lon,
 		Importance: importance(typ, atoi(tags["population"]), tags["wikidata"] != ""),
 		Country:    tags["addr:country"], Locality: tags["addr:city"],
-		Alt: alt, Wikidata: tags["wikidata"],
+		Alt: alt, Wikidata: tags["wikidata"], OSM: osmID("w", int64(w.ID)),
 	}, true
 }
 
@@ -307,6 +314,7 @@ func extract(path string, emit func(Feature)) error {
 			// Node addresses keep addr:city only (the grid isn't complete yet
 			// while nodes are still streaming).
 			if a, ok := addressFeature(tags, o.Lat, o.Lon); ok {
+				a.OSM = osmID("n", int64(o.ID))
 				emit(a)
 			}
 		case *osm.Way:
@@ -322,6 +330,7 @@ func extract(path string, emit func(Feature)) error {
 			}
 			if hasGeom {
 				if a, ok := addressFeature(tags, lat, lon); ok {
+					a.OSM = osmID("w", int64(o.ID))
 					if a.Locality == "" {
 						loc, city := grid.nearest(lat, lon)
 						a.Locality = loc

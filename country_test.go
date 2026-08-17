@@ -45,7 +45,7 @@ func TestFillCountry(t *testing.T) {
 	}
 	feats := []Feature{
 		{Name: "Anchor", Type: "poi", Lat: 47.37, Lon: 8.54, Country: "CH"}, // tagged → unchanged
-		{Name: "Cafe", Type: "poi", Lat: 47.371, Lon: 8.541},               // Zurich → CH via timezone
+		{Name: "Cafe", Type: "poi", Lat: 47.371, Lon: 8.541},                // Zurich → CH via timezone
 		// The Gornergrat regression: Swiss summit whose 0.1° cell is dominated
 		// by Italian-tagged features. Majority vote said IT; timezone says CH.
 		{Name: "Gornergrat", Type: "poi", Lat: 45.9833, Lon: 7.7832},
@@ -84,5 +84,42 @@ func TestFillCountry(t *testing.T) {
 		if got(name) != want {
 			t.Errorf("%s country = %q, want %q", name, got(name), want)
 		}
+	}
+}
+
+// Country codes resolve to display names in the caller's language, sourced
+// from the index's own place=country features.
+func TestCountryNamesLocalized(t *testing.T) {
+	db := indexOf(t, []Feature{
+		{Name: "Schweiz/Suisse/Svizzera/Svizra", Type: "country", Lat: 46.8, Lon: 8.2, Importance: 1.0,
+			Country: "CH", Names: map[string]string{"en": "Switzerland", "fr": "Suisse"}},
+	})
+	if err := CreateAttributeIndexes(db); err != nil {
+		t.Fatal(err)
+	}
+	m, err := LoadCountryNames(NewIndex(db))
+	if err != nil {
+		t.Fatal(err)
+	}
+	old := countryNames
+	countryNames = m
+	defer func() { countryNames = old }()
+
+	f := Feature{Name: "Zermatt", Country: "CH"}
+	localize(&f, "fr")
+	if f.CountryName != "Suisse" {
+		t.Fatalf("lang=fr country = %q, want Suisse", f.CountryName)
+	}
+	f = Feature{Name: "Zermatt", Country: "CH"}
+	localize(&f, "") // no lang → English fallback
+	f.setPlaceName()
+	if f.CountryName != "Switzerland" || f.PlaceName != "Zermatt, Switzerland" {
+		t.Fatalf("default country = %q, place %q", f.CountryName, f.PlaceName)
+	}
+	f = Feature{Name: "Unknown", Country: "XX"} // no entry → code stays
+	localize(&f, "en")
+	f.setPlaceName()
+	if f.CountryName != "" || f.PlaceName != "Unknown, XX" {
+		t.Fatalf("unmapped country: name %q place %q", f.CountryName, f.PlaceName)
 	}
 }
