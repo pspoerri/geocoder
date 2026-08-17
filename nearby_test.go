@@ -32,7 +32,7 @@ func TestNearby(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := Nearby(context.Background(), db, 46.0207, 7.7491, 10, 0.3, nil, 10)
+	res, err := Nearby(context.Background(), NewIndex(db), 46.0207, 7.7491, 10, 0.3, nil, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -59,7 +59,7 @@ func TestNearby(t *testing.T) {
 	}
 
 	// Type filter: villages only.
-	res, err = Nearby(context.Background(), db, 46.0207, 7.7491, 10, 0.3, []string{"village"}, 10)
+	res, err = Nearby(context.Background(), NewIndex(db), 46.0207, 7.7491, 10, 0.3, []string{"village"}, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +68,7 @@ func TestNearby(t *testing.T) {
 	}
 
 	// Tight radius excludes both neighbours.
-	res, err = Nearby(context.Background(), db, 46.0207, 7.7491, 3, 0.3, nil, 10)
+	res, err = Nearby(context.Background(), NewIndex(db), 46.0207, 7.7491, 3, 0.3, nil, 10)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,7 +77,7 @@ func TestNearby(t *testing.T) {
 	}
 
 	// min_importance 0 lets the bench and street through.
-	res, err = Nearby(context.Background(), db, 46.0207, 7.7491, 10, 0, nil, 10)
+	res, err = Nearby(context.Background(), NewIndex(db), 46.0207, 7.7491, 10, 0, nil, 10)
 	if err != nil {
 		t.Fatal(err)
 	}

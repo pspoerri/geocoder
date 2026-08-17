@@ -1,7 +1,6 @@
 package main
 
 import (
-	"database/sql"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -99,7 +98,7 @@ func cors(next http.Handler) http.Handler {
 	})
 }
 
-func searchHandler(db *sql.DB) http.HandlerFunc {
+func searchHandler(db *Index) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		query := r.URL.Query()
 		q := query.Get("q")
@@ -139,7 +138,7 @@ func searchHandler(db *sql.DB) http.HandlerFunc {
 	}
 }
 
-func reverseHandler(db *sql.DB) http.HandlerFunc {
+func reverseHandler(db *Index) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		lat, lon, err := latlon(r)
 		if err != nil {
@@ -173,7 +172,7 @@ func reverseHandler(db *sql.DB) http.HandlerFunc {
 // radius is km. The default min_importance keeps hamlets, villages and
 // Wikidata-backed POIs (peaks, passes) and drops plain streets/benches;
 // pass min_importance=0 for everything.
-func nearbyHandler(db *sql.DB) http.HandlerFunc {
+func nearbyHandler(db *Index) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		lat, lon, err := latlon(r)
 		if err != nil {

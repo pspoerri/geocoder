@@ -15,7 +15,7 @@ func TestReverseNearest(t *testing.T) {
 	defer db.Close()
 
 	// Right on Zürich's centroid → nearest feature is Zürich itself.
-	f, err := Reverse(context.Background(), db, 47.377, 8.542, nil)
+	f, err := Reverse(context.Background(), NewIndex(db), 47.377, 8.542, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,7 +24,7 @@ func TestReverseNearest(t *testing.T) {
 	}
 
 	// Near Zermatt → Zermatt.
-	f, err = Reverse(context.Background(), db, 46.02, 7.75, nil)
+	f, err = Reverse(context.Background(), NewIndex(db), 46.02, 7.75, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -33,7 +33,7 @@ func TestReverseNearest(t *testing.T) {
 	}
 
 	// Mid-Atlantic → nothing within ~5°.
-	f, err = Reverse(context.Background(), db, 30.0, -40.0, nil)
+	f, err = Reverse(context.Background(), NewIndex(db), 30.0, -40.0, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -53,7 +53,7 @@ func TestReversePrefersPlaceOverPOI(t *testing.T) {
 	defer db.Close()
 
 	// Standing right on "Some Cafe" (a POI); the city centroid is nearby.
-	f, err := Reverse(context.Background(), db, 47.3771, 8.5421, nil)
+	f, err := Reverse(context.Background(), NewIndex(db), 47.3771, 8.5421, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,7 +85,7 @@ func TestReverseImportancePullsLandmark(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Query sits exactly on the street; the tower is farther but far more prominent.
-	f, err := Reverse(context.Background(), db, 48.8580, 2.2940, nil)
+	f, err := Reverse(context.Background(), NewIndex(db), 48.8580, 2.2940, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -116,7 +116,7 @@ func TestReverseTypeFilter(t *testing.T) {
 	if err := PopulateRtree(db); err != nil {
 		t.Fatal(err)
 	}
-	f, err := Reverse(context.Background(), db, 48.8584, 2.2945, []string{"street"})
+	f, err := Reverse(context.Background(), NewIndex(db), 48.8584, 2.2945, []string{"street"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +124,7 @@ func TestReverseTypeFilter(t *testing.T) {
 		t.Fatalf("got %+v, want Rue Random", f)
 	}
 	// Multiple types: the city wins over the street.
-	f, err = Reverse(context.Background(), db, 48.8584, 2.2945, []string{"city", "town"})
+	f, err = Reverse(context.Background(), NewIndex(db), 48.8584, 2.2945, []string{"city", "town"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,7 +132,7 @@ func TestReverseTypeFilter(t *testing.T) {
 		t.Fatalf("got %+v, want Paris", f)
 	}
 	// A type that matches nothing anywhere → nil, not an error.
-	f, err = Reverse(context.Background(), db, 48.8584, 2.2945, []string{"volcano"})
+	f, err = Reverse(context.Background(), NewIndex(db), 48.8584, 2.2945, []string{"volcano"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -192,5 +192,68 @@ func TestPlaceGridNearestCity(t *testing.T) {
 	}
 	if city != "London" {
 		t.Fatalf("nearest city = %q, want London", city)
+	}
+}
+
+// The btree fast paths (typed reverse, prominent/typed nearby) must return
+// exactly what the rtree paths return; only the query plan differs.
+func TestBtreeFastPathsMatchRtree(t *testing.T) {
+	db := indexOf(t, []Feature{
+		{Name: "Zürich", Type: "city", Lat: 47.3769, Lon: 8.5417, Importance: 0.95},
+		{Name: "Uetliberg", Type: "poi", Lat: 47.3495, Lon: 8.4923, Importance: 0.45},
+		{Name: "Adliswil", Type: "town", Lat: 47.3119, Lon: 8.5247, Importance: 0.55},
+		{Name: "Some Street", Type: "street", Lat: 47.3770, Lon: 8.5420, Importance: 0.15},
+		{Name: "Far City", Type: "city", Lat: 40.0, Lon: -3.0, Importance: 0.9},
+	})
+	slow := &Index{DB: db} // flags off → rtree paths
+	if err := CreateAttributeIndexes(db); err != nil {
+		t.Fatal(err)
+	}
+	fast := NewIndex(db)
+	if !fast.typeIdx || !fast.promIdx {
+		t.Fatalf("NewIndex did not detect the attribute indexes: %+v", fast)
+	}
+
+	ctx := context.Background()
+	for _, types := range [][]string{{"city", "town"}, {"street"}, {"volcano"}} {
+		a, err := Reverse(ctx, slow, 47.3769, 8.5417, types)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := Reverse(ctx, fast, 47.3769, 8.5417, types)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (a == nil) != (b == nil) || (a != nil && a.Name != b.Name) {
+			t.Fatalf("typed reverse %v: rtree=%+v btree=%+v", types, a, b)
+		}
+	}
+
+	cases := []struct {
+		minImp float64
+		types  []string
+	}{
+		{0.3, nil},              // prominent partial index
+		{0.5, nil},              // floor above the partial index cutoff
+		{0.0, []string{"city"}}, // type index
+		{0.3, []string{"city", "town", "poi"}},
+	}
+	for _, c := range cases {
+		a, err := Nearby(ctx, slow, 47.3769, 8.5417, 10, c.minImp, c.types, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := Nearby(ctx, fast, 47.3769, 8.5417, 10, c.minImp, c.types, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(a) != len(b) {
+			t.Fatalf("nearby floor=%v types=%v: rtree %d results, btree %d", c.minImp, c.types, len(a), len(b))
+		}
+		for i := range a {
+			if a[i].Name != b[i].Name || a[i].DistanceM != b[i].DistanceM {
+				t.Fatalf("nearby floor=%v types=%v row %d: rtree=%+v btree=%+v", c.minImp, c.types, i, a[i], b[i])
+			}
+		}
 	}
 }

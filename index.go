@@ -18,10 +18,44 @@ func OpenIndex(path string) (*sql.DB, error) {
 	return sql.Open("sqlite", path)
 }
 
+// Index is a serving handle: the database plus capabilities probed once at
+// open, so queries can take fast paths only when the file supports them.
+// Older index files simply keep the original rtree/FTS paths.
+type Index struct {
+	*sql.DB
+	typeIdx bool // features_type_loc btree exists → typed reverse/nearby fast path
+	promIdx bool // features_prominent partial btree exists → nearby fast path
+}
+
+// NewIndex wraps an opened database, probing for the optional b-tree indexes
+// added by newer builds. Best-effort: a probe failure leaves the flags false,
+// and the original query paths still work.
+func NewIndex(db *sql.DB) *Index {
+	idx := &Index{DB: db}
+	rows, err := db.Query(`SELECT name FROM sqlite_schema
+		WHERE type='index' AND name IN ('features_type_loc','features_prominent')`)
+	if err != nil {
+		return idx
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var n string
+		if rows.Scan(&n) == nil {
+			switch n {
+			case "features_type_loc":
+				idx.typeIdx = true
+			case "features_prominent":
+				idx.promIdx = true
+			}
+		}
+	}
+	return idx
+}
+
 // OpenReadOnlyIndex opens and validates an existing serving index. sql.Open is
 // lazy, so Ping and the schema probe are both required to make a missing or
 // malformed index fail at startup rather than on the first request.
-func OpenReadOnlyIndex(path string) (*sql.DB, error) {
+func OpenReadOnlyIndex(path string) (*Index, error) {
 	abs, err := filepath.Abs(path)
 	if err != nil {
 		return nil, err
@@ -41,7 +75,7 @@ func OpenReadOnlyIndex(path string) (*sql.DB, error) {
 	}
 	db.SetMaxOpenConns(4)
 	db.SetMaxIdleConns(4)
-	closeOnError := func(err error) (*sql.DB, error) {
+	closeOnError := func(err error) (*Index, error) {
 		db.Close()
 		return nil, err
 	}
@@ -56,7 +90,7 @@ func OpenReadOnlyIndex(path string) (*sql.DB, error) {
 	if objects != 3 {
 		return closeOnError(fmt.Errorf("invalid geocoder index schema: found %d of 3 required objects", objects))
 	}
-	return db, nil
+	return NewIndex(db), nil
 }
 
 func CreateSchema(db *sql.DB) error {
@@ -126,6 +160,18 @@ func PopulateRtree(db *sql.DB) error {
 	return err
 }
 
+// CreateAttributeIndexes adds the btree fast-path indexes (typed spatial
+// lookups; the prominent-feature slice /nearby filters to by default). Called
+// after the bulk insert — building an index once beats maintaining it during
+// 244M inserts — and safe to run on an existing index file to upgrade it in
+// place, no rebuild needed.
+func CreateAttributeIndexes(db *sql.DB) error {
+	_, err := db.Exec(`
+CREATE INDEX IF NOT EXISTS features_type_loc ON features(type, lat, lon, importance);
+CREATE INDEX IF NOT EXISTS features_prominent ON features(lat, lon, importance) WHERE importance >= 0.3;`)
+	return err
+}
+
 // importanceWeight blends BM25 relevance with the precomputed importance
 // score. bm25() returns lower-is-better; subtracting importance pulls
 // prominent places up. ponytail: tuned by eye; expose as a flag when a real
@@ -162,7 +208,7 @@ var ErrQueryTooBroad = errors.New("query too broad: add more characters")
 // ranking them. ponytail: a var only so tests can lower it.
 var maxSearchCandidates = 1_000_000
 
-func ftsCandidates(ctx context.Context, db *sql.DB, match string) (int, error) {
+func ftsCandidates(ctx context.Context, db *Index, match string) (int, error) {
 	var n int
 	err := db.QueryRowContext(ctx, `SELECT count(*) FROM features_fts WHERE features_fts MATCH ?`, match).Scan(&n)
 	return n, err
@@ -218,7 +264,7 @@ type SearchQuery struct {
 // ponytail: eyeballed; expose as a flag when a query-test set demands tuning.
 const proximityWeight = 2.0
 
-func Search(ctx context.Context, db *sql.DB, sq SearchQuery) ([]Feature, error) {
+func Search(ctx context.Context, db *Index, sq SearchQuery) ([]Feature, error) {
 	match := ftsQuery(sq.Text)
 	if match == "" {
 		return nil, nil
@@ -300,7 +346,7 @@ func namePhrase(q string) string {
 // bias. withBM25 includes the bm25 relevance term in the order key (the broad
 // ranked query); without it, rows order by importance (+proximity) alone — used
 // by the exact-name probe, where bm25 would mis-rank.
-func searchRows(ctx context.Context, db *sql.DB, match string, sq SearchQuery, limit int, withBM25 bool) ([]Feature, error) {
+func searchRows(ctx context.Context, db *Index, match string, sq SearchQuery, limit int, withBM25 bool) ([]Feature, error) {
 	where := "features_fts MATCH ?"
 	args := []any{match}
 	if b := sq.BBox; b != nil {
@@ -375,7 +421,7 @@ func foldName(s string) string {
 // in, not the bench you're standing on). Returns nil if nothing lies within
 // ~5° (e.g. open ocean). ponytail: pure nearest feature; "which admin area
 // contains this point" needs boundary polygons, which we don't index.
-func Reverse(ctx context.Context, db *sql.DB, lat, lon float64, types []string) (*Feature, error) {
+func Reverse(ctx context.Context, db *Index, lat, lon float64, types []string) (*Feature, error) {
 	for _, d := range []float64{0.005, 0.05, 0.25, 1.0, 5.0} {
 		f, err := nearestWithin(ctx, db, lat, lon, d, types)
 		if err != nil {
@@ -408,7 +454,7 @@ const nearbyDistanceWeight = 25.0
 // least minImportance, ranked by importance − weight·dist² and annotated with
 // DistanceM. The importance floor is what makes "what's around Zermatt" return
 // villages and the Matterhorn instead of a wall of benches and streets.
-func Nearby(ctx context.Context, db *sql.DB, lat, lon, radiusKm, minImportance float64, types []string, limit int) ([]Feature, error) {
+func Nearby(ctx context.Context, db *Index, lat, lon, radiusKm, minImportance float64, types []string, limit int) ([]Feature, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 10
 	}
@@ -422,25 +468,62 @@ func Nearby(ctx context.Context, db *sql.DB, lat, lon, radiusKm, minImportance f
 		lonD = d / cosLat
 	}
 	dist := `((f.lat-?)*(f.lat-?) + (f.lon-?)*(f.lon-?)*?)`
-	where := `r.minLat >= ? AND r.maxLat <= ? AND r.minLon >= ? AND r.maxLon <= ?
-  AND f.importance >= ? AND ` + dist + ` <= ?`
-	args := []any{lat - d, lat + d, lon - lonD, lon + lonD, minImportance,
-		lat, lat, lon, lon, k, d * d}
-	if len(types) > 0 {
-		where += ` AND f.type IN (?` + strings.Repeat(`,?`, len(types)-1) + `)`
-		for _, t := range types {
-			args = append(args, t)
-		}
-	}
 	// Over-fetch 2× for the name dedupe below. ponytail: the same name within
 	// the radius is almost always the same physical thing twice in OSM (peak
 	// node + summit station: "Gornergrat"); keep the better-ranked one.
-	args = append(args, nearbyDistanceWeight, lat, lat, lon, lon, k, 2*limit)
-	rows, err := db.QueryContext(ctx, `SELECT `+featureCols+`
+	var rows *sql.Rows
+	var err error
+	if (len(types) > 0 && db.typeIdx) || (len(types) == 0 && minImportance >= 0.3 && db.promIdx) {
+		// Btree fast path: the rtree box for radius=50 around a city holds
+		// ~1.1M candidates joined row-by-row just to keep the ~10k that pass
+		// the importance floor (~0.9s); a covering btree scans only the typed
+		// or prominent slice (~5-8ms). Two-step shape: the inner index-only
+		// subquery picks the ids, features rows are read for those alone.
+		bare := `((lat-?)*(lat-?) + (lon-?)*(lon-?)*?)`
+		inner := `lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?
+    AND importance >= ? AND ` + bare + ` <= ?`
+		var args []any
+		if len(types) > 0 {
+			inner = `type IN (?` + strings.Repeat(`,?`, len(types)-1) + `) AND ` + inner
+			for _, t := range types {
+				args = append(args, t)
+			}
+		} else {
+			// The 0.3 literal (not a bind) lets the planner prove the partial
+			// index features_prominent (WHERE importance >= 0.3) applies.
+			inner = `importance >= 0.3 AND ` + inner
+		}
+		args = append(args, lat-d, lat+d, lon-lonD, lon+lonD, minImportance,
+			lat, lat, lon, lon, k, d*d,
+			nearbyDistanceWeight, lat, lat, lon, lon, k, 2*limit,
+			nearbyDistanceWeight, lat, lat, lon, lon, k, 2*limit)
+		rows, err = db.QueryContext(ctx, `SELECT `+featureCols+`
+FROM features f
+WHERE f.id IN (
+  SELECT id FROM features
+  WHERE `+inner+`
+  ORDER BY importance - ? * `+bare+` DESC
+  LIMIT ?)
+ORDER BY f.importance - ? * `+dist+` DESC
+LIMIT ?`, args...)
+	} else {
+		where := `r.minLat >= ? AND r.maxLat <= ? AND r.minLon >= ? AND r.maxLon <= ?
+  AND f.importance >= ? AND ` + dist + ` <= ?`
+		args := []any{lat - d, lat + d, lon - lonD, lon + lonD, minImportance,
+			lat, lat, lon, lon, k, d * d}
+		if len(types) > 0 {
+			where += ` AND f.type IN (?` + strings.Repeat(`,?`, len(types)-1) + `)`
+			for _, t := range types {
+				args = append(args, t)
+			}
+		}
+		args = append(args, nearbyDistanceWeight, lat, lat, lon, lon, k, 2*limit)
+		rows, err = db.QueryContext(ctx, `SELECT `+featureCols+`
 FROM features_rtree r JOIN features f ON f.id = r.id
 WHERE `+where+`
 ORDER BY f.importance - ? * `+dist+` DESC
 LIMIT ?`, args...)
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -465,27 +548,48 @@ LIMIT ?`, args...)
 	return out, rows.Err()
 }
 
-func nearestWithin(ctx context.Context, db *sql.DB, lat, lon, d float64, types []string) (*Feature, error) {
+func nearestWithin(ctx context.Context, db *Index, lat, lon, d float64, types []string) (*Feature, error) {
 	// Longitude degrees shrink toward the poles; scale them by cos(lat) so the
 	// distance ordering is roughly metric. ponytail: planar, fine at this
 	// scale; antimeridian wrap ignored.
 	cosLat := math.Cos(lat * math.Pi / 180)
 	k := cosLat * cosLat
-	where := `r.minLat >= ? AND r.maxLat <= ? AND r.minLon >= ? AND r.maxLon <= ?`
-	args := []any{lat - d, lat + d, lon - d, lon + d}
-	if len(types) > 0 {
-		where += ` AND f.type IN (?` + strings.Repeat(`,?`, len(types)-1) + `)`
+	var row *sql.Row
+	if len(types) > 0 && db.typeIdx {
+		// Typed lookups skip the rtree: the (type,lat,lon,…) btree prunes by
+		// type before scanning the box, which the rtree cannot — a 5° box over
+		// Europe holds ~45M rtree candidates (~4min to join and sort), but only
+		// the typed slice of a lat band here (~50ms). Two-step shape on
+		// purpose: the inner covering-index subquery never touches the wide
+		// features rows until the single winner is known.
+		args := make([]any, 0, len(types)+10)
 		for _, t := range types {
 			args = append(args, t)
 		}
-	}
-	args = append(args, lat, lat, lon, lon, k, reverseImportanceWeight)
-	row := db.QueryRowContext(ctx, `
+		args = append(args, lat-d, lat+d, lon-d, lon+d, lat, lat, lon, lon, k, reverseImportanceWeight)
+		row = db.QueryRowContext(ctx, `
+SELECT `+featureCols+` FROM features f WHERE f.id = (
+  SELECT id FROM features
+  WHERE type IN (?`+strings.Repeat(`,?`, len(types)-1)+`) AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?
+  ORDER BY (lat-?)*(lat-?) + (lon-?)*(lon-?)*? - ? * importance
+  LIMIT 1)`, args...)
+	} else {
+		where := `r.minLat >= ? AND r.maxLat <= ? AND r.minLon >= ? AND r.maxLon <= ?`
+		args := []any{lat - d, lat + d, lon - d, lon + d}
+		if len(types) > 0 {
+			where += ` AND f.type IN (?` + strings.Repeat(`,?`, len(types)-1) + `)`
+			for _, t := range types {
+				args = append(args, t)
+			}
+		}
+		args = append(args, lat, lat, lon, lon, k, reverseImportanceWeight)
+		row = db.QueryRowContext(ctx, `
 SELECT `+featureCols+`
 FROM features_rtree r JOIN features f ON f.id = r.id
 WHERE `+where+`
 ORDER BY (f.lat-?)*(f.lat-?) + (f.lon-?)*(f.lon-?)*? - ? * f.importance
 LIMIT 1`, args...)
+	}
 	f, err := scanFeature(row)
 	if err == sql.ErrNoRows {
 		return nil, nil

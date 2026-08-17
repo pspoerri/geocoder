@@ -61,7 +61,7 @@ func TestBuildAndSearchMonaco(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	res, err := Search(context.Background(), db, SearchQuery{Text: "monaco", Limit: 5})
+	res, err := Search(context.Background(), NewIndex(db), SearchQuery{Text: "monaco", Limit: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -70,7 +70,7 @@ func TestBuildAndSearchMonaco(t *testing.T) {
 	}
 
 	// Reverse a point inside Monaco → some nearby named feature.
-	rev, err := Reverse(context.Background(), db, 43.7384, 7.4246, nil)
+	rev, err := Reverse(context.Background(), NewIndex(db), 43.7384, 7.4246, nil)
 	if err != nil {
 		t.Fatal(err)
 	}

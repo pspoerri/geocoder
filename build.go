@@ -74,6 +74,10 @@ func build(args []string) {
 	if err := PopulateRtree(db); err != nil {
 		log.Fatalf("populate rtree: %v", err)
 	}
+	log.Printf("creating attribute indexes ...")
+	if err := CreateAttributeIndexes(db); err != nil {
+		log.Fatalf("attribute indexes: %v", err)
+	}
 	if err := db.Close(); err != nil {
 		log.Fatalf("close index: %v", err)
 	}

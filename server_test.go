@@ -23,7 +23,7 @@ func TestSearchHandlerUTF8(t *testing.T) {
 	defer db.Close()
 
 	w := httptest.NewRecorder()
-	searchHandler(db)(w, httptest.NewRequest(http.MethodGet, "/search?q=zurich", nil))
+	searchHandler(NewIndex(db))(w, httptest.NewRequest(http.MethodGet, "/search?q=zurich", nil))
 
 	if ct := w.Header().Get("Content-Type"); ct != "application/json; charset=utf-8" {
 		t.Fatalf("Content-Type = %q, want application/json; charset=utf-8", ct)

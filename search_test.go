@@ -56,7 +56,7 @@ func TestSearchRanksCityOverStreet(t *testing.T) {
 	}
 	defer db.Close()
 
-	res, err := Search(context.Background(), db, SearchQuery{Text: "zurich", Limit: 5})
+	res, err := Search(context.Background(), NewIndex(db), SearchQuery{Text: "zurich", Limit: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -78,7 +78,7 @@ func TestSearchMultilingual(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	res, err := Search(context.Background(), db, SearchQuery{Text: "tokyo", Limit: 5})
+	res, err := Search(context.Background(), NewIndex(db), SearchQuery{Text: "tokyo", Limit: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +97,7 @@ func TestSearchPrefixRecall(t *testing.T) {
 	}
 	defer db.Close()
 	for _, q := range []string{"zur", "zerm", "bahnhof"} {
-		res, err := Search(context.Background(), db, SearchQuery{Text: q, Limit: 5})
+		res, err := Search(context.Background(), NewIndex(db), SearchQuery{Text: q, Limit: 5})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -118,7 +118,7 @@ func TestSearchExactNameBoost(t *testing.T) {
 		{Name: "Säntis", Type: "poi", Lat: 47.2494, Lon: 9.3432, Importance: 0.49},
 	})
 	for _, q := range []string{"santis", "säntis", "Säntis"} {
-		res, err := Search(context.Background(), db, SearchQuery{Text: q, Limit: 5})
+		res, err := Search(context.Background(), NewIndex(db), SearchQuery{Text: q, Limit: 5})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -141,7 +141,7 @@ func TestSearchExactNameBoostCrowdedProbe(t *testing.T) {
 		{Name: "Albisrieden", Type: "suburb", Lat: 47.37, Lon: 8.48, Importance: 0.50},
 		{Name: "Albis", Type: "poi", Lat: 47.25, Lon: 8.54, Importance: 0.39},
 	})
-	res, err := Search(context.Background(), db, SearchQuery{Text: "albis", Limit: 1, Center: &[2]float64{8.5, 47.3}})
+	res, err := Search(context.Background(), NewIndex(db), SearchQuery{Text: "albis", Limit: 1, Center: &[2]float64{8.5, 47.3}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -157,7 +157,7 @@ func TestSearchBBoxFilter(t *testing.T) {
 		{Name: "Central Park", Type: "poi", Lat: 10.0, Lon: 100.0, Importance: 0.9}, // more important, far away
 	})
 	// Box around the Swiss one (minLon,minLat,maxLon,maxLat).
-	res, err := Search(context.Background(), db, SearchQuery{Text: "central park", Limit: 5, BBox: &[4]float64{7.5, 46.5, 8.5, 47.5}})
+	res, err := Search(context.Background(), NewIndex(db), SearchQuery{Text: "central park", Limit: 5, BBox: &[4]float64{7.5, 46.5, 8.5, 47.5}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -185,7 +185,7 @@ func TestSearchCenterProximity(t *testing.T) {
 	}
 	for _, c := range cases {
 		center := c.center
-		res, err := Search(context.Background(), db, SearchQuery{Text: "springfield", Limit: 2, Center: &center})
+		res, err := Search(context.Background(), NewIndex(db), SearchQuery{Text: "springfield", Limit: 2, Center: &center})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -221,7 +221,7 @@ func TestSearchGuardsBroadQueries(t *testing.T) {
 
 	// "par"* matches all 3 (> cap) → falls back to exact token "par",
 	// which matches only the village → results, not an error.
-	res, err := Search(context.Background(), db, SearchQuery{Text: "par", Limit: 5})
+	res, err := Search(context.Background(), NewIndex(db), SearchQuery{Text: "par", Limit: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -230,7 +230,7 @@ func TestSearchGuardsBroadQueries(t *testing.T) {
 	}
 
 	// A longer prefix under the cap is not guarded at all.
-	res, err = Search(context.Background(), db, SearchQuery{Text: "pari", Limit: 5})
+	res, err = Search(context.Background(), NewIndex(db), SearchQuery{Text: "pari", Limit: 5})
 	if err != nil || len(res) != 1 || res[0].Name != "Paris" {
 		t.Fatalf("unguarded search = %+v, %v; want Paris", res, err)
 	}
@@ -248,7 +248,7 @@ func TestSearchTooBroadIsTyped(t *testing.T) {
 
 	// Even the exact token exceeds the cap → the typed error, so the handler
 	// can answer 422 instead of burning the driver.
-	_, err := Search(context.Background(), db, SearchQuery{Text: "par", Limit: 5})
+	_, err := Search(context.Background(), NewIndex(db), SearchQuery{Text: "par", Limit: 5})
 	if !errors.Is(err, ErrQueryTooBroad) {
 		t.Fatalf("err = %v, want ErrQueryTooBroad", err)
 	}

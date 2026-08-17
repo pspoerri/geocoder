@@ -60,7 +60,7 @@ func TestIndexRoundTrip(t *testing.T) {
 	}
 
 	// Localized names survive the JSON column roundtrip, and name_en is derived.
-	res, err := Search(context.Background(), db, SearchQuery{Text: "tokyo", Limit: 1})
+	res, err := Search(context.Background(), NewIndex(db), SearchQuery{Text: "tokyo", Limit: 1})
 	if err != nil {
 		t.Fatal(err)
 	}
