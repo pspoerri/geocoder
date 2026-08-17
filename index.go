@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -198,7 +199,7 @@ type SearchQuery struct {
 // ponytail: eyeballed; expose as a flag when a query-test set demands tuning.
 const proximityWeight = 2.0
 
-func Search(db *sql.DB, sq SearchQuery) ([]Feature, error) {
+func Search(ctx context.Context, db *sql.DB, sq SearchQuery) ([]Feature, error) {
 	match := ftsQuery(sq.Text)
 	if match == "" {
 		return nil, nil
@@ -209,7 +210,7 @@ func Search(db *sql.DB, sq SearchQuery) ([]Feature, error) {
 	}
 
 	// The broad ranked result: prefix-matched, scored by bm25 + importance.
-	main, err := searchRows(db, match, sq, limit, true)
+	main, err := searchRows(ctx, db, match, sq, limit, true)
 	if err != nil {
 		return nil, err
 	}
@@ -226,7 +227,7 @@ func Search(db *sql.DB, sq SearchQuery) ([]Feature, error) {
 	// small limit before the fold-filter below runs.
 	// ponytail: 20 eyeballed; raise if a real query shows the exact row deeper.
 	fq := foldName(strings.TrimSpace(sq.Text))
-	exact, _ := searchRows(db, namePhrase(sq.Text), sq, 20, false)
+	exact, _ := searchRows(ctx, db, namePhrase(sq.Text), sq, 20, false)
 
 	out := make([]Feature, 0, limit)
 	seen := map[exactKey]bool{}
@@ -267,7 +268,7 @@ func namePhrase(q string) string {
 // bias. withBM25 includes the bm25 relevance term in the order key (the broad
 // ranked query); without it, rows order by importance (+proximity) alone — used
 // by the exact-name probe, where bm25 would mis-rank.
-func searchRows(db *sql.DB, match string, sq SearchQuery, limit int, withBM25 bool) ([]Feature, error) {
+func searchRows(ctx context.Context, db *sql.DB, match string, sq SearchQuery, limit int, withBM25 bool) ([]Feature, error) {
 	where := "features_fts MATCH ?"
 	args := []any{match}
 	if b := sq.BBox; b != nil {
@@ -286,7 +287,7 @@ func searchRows(db *sql.DB, match string, sq SearchQuery, limit int, withBM25 bo
 	}
 	args = append(args, limit)
 
-	rows, err := db.Query(`SELECT `+featureCols+`
+	rows, err := db.QueryContext(ctx, `SELECT `+featureCols+`
 FROM features_fts ft
 JOIN features f ON f.id = ft.rowid
 WHERE `+where+`
@@ -342,9 +343,9 @@ func foldName(s string) string {
 // in, not the bench you're standing on). Returns nil if nothing lies within
 // ~5° (e.g. open ocean). ponytail: pure nearest feature; "which admin area
 // contains this point" needs boundary polygons, which we don't index.
-func Reverse(db *sql.DB, lat, lon float64, types []string) (*Feature, error) {
+func Reverse(ctx context.Context, db *sql.DB, lat, lon float64, types []string) (*Feature, error) {
 	for _, d := range []float64{0.005, 0.05, 0.25, 1.0, 5.0} {
-		f, err := nearestWithin(db, lat, lon, d, types)
+		f, err := nearestWithin(ctx, db, lat, lon, d, types)
 		if err != nil {
 			return nil, err
 		}
@@ -375,7 +376,7 @@ const nearbyDistanceWeight = 25.0
 // least minImportance, ranked by importance − weight·dist² and annotated with
 // DistanceM. The importance floor is what makes "what's around Zermatt" return
 // villages and the Matterhorn instead of a wall of benches and streets.
-func Nearby(db *sql.DB, lat, lon, radiusKm, minImportance float64, types []string, limit int) ([]Feature, error) {
+func Nearby(ctx context.Context, db *sql.DB, lat, lon, radiusKm, minImportance float64, types []string, limit int) ([]Feature, error) {
 	if limit <= 0 || limit > 50 {
 		limit = 10
 	}
@@ -403,7 +404,7 @@ func Nearby(db *sql.DB, lat, lon, radiusKm, minImportance float64, types []strin
 	// the radius is almost always the same physical thing twice in OSM (peak
 	// node + summit station: "Gornergrat"); keep the better-ranked one.
 	args = append(args, nearbyDistanceWeight, lat, lat, lon, lon, k, 2*limit)
-	rows, err := db.Query(`SELECT `+featureCols+`
+	rows, err := db.QueryContext(ctx, `SELECT `+featureCols+`
 FROM features_rtree r JOIN features f ON f.id = r.id
 WHERE `+where+`
 ORDER BY f.importance - ? * `+dist+` DESC
@@ -432,7 +433,7 @@ LIMIT ?`, args...)
 	return out, rows.Err()
 }
 
-func nearestWithin(db *sql.DB, lat, lon, d float64, types []string) (*Feature, error) {
+func nearestWithin(ctx context.Context, db *sql.DB, lat, lon, d float64, types []string) (*Feature, error) {
 	// Longitude degrees shrink toward the poles; scale them by cos(lat) so the
 	// distance ordering is roughly metric. ponytail: planar, fine at this
 	// scale; antimeridian wrap ignored.
@@ -447,7 +448,7 @@ func nearestWithin(db *sql.DB, lat, lon, d float64, types []string) (*Feature, e
 		}
 	}
 	args = append(args, lat, lat, lon, lon, k, reverseImportanceWeight)
-	row := db.QueryRow(`
+	row := db.QueryRowContext(ctx, `
 SELECT `+featureCols+`
 FROM features_rtree r JOIN features f ON f.id = r.id
 WHERE `+where+`

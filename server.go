@@ -117,7 +117,7 @@ func searchHandler(db *sql.DB) http.HandlerFunc {
 			http.Error(w, "invalid bbox (want minLon,minLat,maxLon,maxLat)", http.StatusBadRequest)
 			return
 		}
-		res, err := Search(db, SearchQuery{Text: q, Limit: limit, Center: center, BBox: bbox})
+		res, err := Search(r.Context(), db, SearchQuery{Text: q, Limit: limit, Center: center, BBox: bbox})
 		if err != nil {
 			http.Error(w, "search failed", http.StatusInternalServerError)
 			log.Printf("search %q: %v", q, err)
@@ -141,7 +141,7 @@ func reverseHandler(db *sql.DB) http.HandlerFunc {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		f, err := Reverse(db, lat, lon, splitTypes(r.URL.Query().Get("type")))
+		f, err := Reverse(r.Context(), db, lat, lon, splitTypes(r.URL.Query().Get("type")))
 		if err != nil {
 			if strings.Contains(err.Error(), "features_rtree") {
 				http.Error(w, "reverse index unavailable; rebuild the index", http.StatusServiceUnavailable)
@@ -193,7 +193,7 @@ func nearbyHandler(db *sql.DB) http.HandlerFunc {
 			}
 		}
 		limit, _ := strconv.Atoi(q.Get("limit"))
-		res, err := Nearby(db, lat, lon, radius, minImp, splitTypes(q.Get("type")), limit)
+		res, err := Nearby(r.Context(), db, lat, lon, radius, minImp, splitTypes(q.Get("type")), limit)
 		if err != nil {
 			http.Error(w, "nearby failed", http.StatusInternalServerError)
 			log.Printf("nearby %f,%f: %v", lat, lon, err)

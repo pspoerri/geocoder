@@ -1,6 +1,9 @@
 package main
 
-import "testing"
+import (
+	"context"
+	"testing"
+)
 
 func TestAddressFeature(t *testing.T) {
 	tags := map[string]string{
@@ -30,7 +33,7 @@ func TestSearchAddress(t *testing.T) {
 
 	// Full address query: the address has all three tokens; the bare street
 	// lacks "12", so AND-matching makes the address win.
-	res, err := Search(db, SearchQuery{Text: "bahnhofstrasse 12 zürich", Limit: 5})
+	res, err := Search(context.Background(), db, SearchQuery{Text: "bahnhofstrasse 12 zürich", Limit: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -40,7 +43,7 @@ func TestSearchAddress(t *testing.T) {
 
 	// Postcode is searchable via the alt column (alt isn't returned in results,
 	// so matching the row by name is the proof the postcode token hit).
-	res, err = Search(db, SearchQuery{Text: "8001", Limit: 5})
+	res, err = Search(context.Background(), db, SearchQuery{Text: "8001", Limit: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -60,7 +63,7 @@ func TestSearchAddressNearestCity(t *testing.T) {
 	}
 	defer db.Close()
 
-	res, err := Search(db, SearchQuery{Text: "10 downing street london", Limit: 5})
+	res, err := Search(context.Background(), db, SearchQuery{Text: "10 downing street london", Limit: 5})
 	if err != nil {
 		t.Fatal(err)
 	}
