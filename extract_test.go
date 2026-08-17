@@ -85,10 +85,10 @@ func TestLocalizeLangOverride(t *testing.T) {
 }
 
 func TestImportanceOrdering(t *testing.T) {
-	if importance("city", 400000, true) <= importance("village", 0, false) {
+	if importance("city", 400000) <= importance("village", 0) {
 		t.Fatal("a big city must outrank a plain village")
 	}
-	if importance("street", 0, false) <= 0 {
+	if importance("street", 0) <= 0 {
 		t.Fatal("street importance must be positive")
 	}
 }

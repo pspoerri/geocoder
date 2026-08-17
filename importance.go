@@ -76,16 +76,20 @@ func LoadWikidataImportance(db *sql.DB, path string) error {
 	return tx.Commit()
 }
 
-// ApplyImportance lifts each feature's importance to its Wikidata importance
-// when that is higher, then drops the build-time lookup table. This is the
-// prominence signal: a world landmark (high Wikidata importance) outranks a
-// same-named replica (low or none), which a flat per-type heuristic can't do.
+// ApplyImportance lifts each feature listed in the Wikipedia prominence table
+// to max(heuristic + 0.1, measured), then drops the build-time lookup table.
+// This is the prominence signal: a world landmark outranks a same-named
+// replica, which a flat per-type heuristic can't do. The +0.1 "notable" bump
+// lands here — only for features with an actual Wikipedia article — not in
+// the extract heuristic, where a bare wikidata tag (bot-imported for nearly
+// every village on earth) once pushed a random village (0.45+0.1) above the
+// measured importance of the Rigi (0.477) or even the Matterhorn (0.552).
 // ponytail: max() blend — never lowers a feature, only lifts prominent ones;
 // scaling Nominatim's [0,1] into our range is the knob if rankings need it.
 func ApplyImportance(db *sql.DB) error {
 	if _, err := db.Exec(`
 UPDATE features
-SET importance = max(importance,
+SET importance = max(importance + 0.1,
   (SELECT i.importance FROM wikidata_importance i WHERE i.qid = features.wikidata))
 WHERE features.wikidata <> ''
   AND EXISTS (SELECT 1 FROM wikidata_importance i WHERE i.qid = features.wikidata)`); err != nil {

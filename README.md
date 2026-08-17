@@ -39,10 +39,10 @@ prefix matches that merely score higher — so `?q=säntis` returns the peak and
 `radius` km (default 10, max 50), ranked by importance with a distance
 penalty, each with `distance_m`. Around Zermatt that's the neighbouring
 villages and the Matterhorn — not every bench and street, because
-`min_importance` (default 0.3) keeps hamlets and Wikidata-backed POIs
+`min_importance` (default 0.3) keeps hamlets and Wikipedia-listed POIs
 (peaks, passes, lakes) and drops the rest. Lower it (`min_importance=0.2`
-includes unnamed-on-Wikidata peaks, `0` includes everything) or filter with
-`type=village,poi` as needed.
+includes peaks without a Wikipedia article, `0` includes everything) or filter
+with `type=village,poi` as needed.
 
 Place + POI + street + **address** granularity. Addresses are explicit OSM
 points (`addr:housenumber` + `addr:street`); house numbers and postcodes match

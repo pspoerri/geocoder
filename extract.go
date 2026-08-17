@@ -48,10 +48,13 @@ func classify(tags map[string]string) string {
 	return ""
 }
 
-// importance is a heuristic rank in roughly [0, 1.4]. It's the floor: when a
-// feature carries a Wikidata QID and `-importance` is supplied at build, this
-// is lifted to the real Wikidata prominence by ApplyImportance.
-func importance(typ string, population int, hasWikidata bool) float64 {
+// importance is a heuristic rank in roughly [0, 1.3]. It's the floor: when a
+// feature's Wikidata QID appears in the `-importance` table at build,
+// ApplyImportance lifts this to the real Wikipedia prominence (plus a small
+// bump for being listed at all). A bare wikidata tag earns nothing here:
+// bot imports gave a QID to nearly every village on earth, and that noise
+// once ranked a random Indonesian village above the Rigi.
+func importance(typ string, population int) float64 {
 	base := map[string]float64{
 		"country": 1.0, "state": 0.9, "region": 0.85, "province": 0.85,
 		"city": 0.8, "town": 0.6, "village": 0.45, "suburb": 0.4,
@@ -61,9 +64,6 @@ func importance(typ string, population int, hasWikidata bool) float64 {
 	s := base[typ]
 	if population > 0 {
 		s += math.Min(0.3, math.Log10(float64(population))/25)
-	}
-	if hasWikidata {
-		s += 0.1
 	}
 	return s
 }
@@ -114,7 +114,7 @@ func nodeFeature(n *osm.Node) (Feature, bool) {
 	names, alt := localizedNames(tags, name)
 	return Feature{
 		Name: name, NameEn: names["en"], Names: names, Type: typ, Lat: n.Lat, Lon: n.Lon,
-		Importance: importance(typ, atoi(tags["population"]), tags["wikidata"] != ""),
+		Importance: importance(typ, atoi(tags["population"])),
 		Country:    tags["addr:country"], Locality: tags["addr:city"],
 		Alt: alt, Wikidata: tags["wikidata"], OSM: osmID("n", int64(n.ID)),
 	}, true
@@ -144,7 +144,7 @@ func wayFeature(w *osm.Way) (Feature, bool) {
 	names, alt := localizedNames(tags, name)
 	return Feature{
 		Name: name, NameEn: names["en"], Names: names, Type: typ, Lat: lat, Lon: lon,
-		Importance: importance(typ, atoi(tags["population"]), tags["wikidata"] != ""),
+		Importance: importance(typ, atoi(tags["population"])),
 		Country:    tags["addr:country"], Locality: tags["addr:city"],
 		Alt: alt, Wikidata: tags["wikidata"], OSM: osmID("w", int64(w.ID)),
 	}, true
