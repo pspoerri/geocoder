@@ -336,7 +336,7 @@ func foldName(s string) string {
 // ~5° (e.g. open ocean). ponytail: pure nearest feature; "which admin area
 // contains this point" needs boundary polygons, which we don't index.
 func Reverse(db *sql.DB, lat, lon float64, types []string) (*Feature, error) {
-	for _, d := range []float64{0.05, 0.25, 1.0, 5.0} {
+	for _, d := range []float64{0.005, 0.05, 0.25, 1.0, 5.0} {
 		f, err := nearestWithin(db, lat, lon, d, types)
 		if err != nil {
 			return nil, err
