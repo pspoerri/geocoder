@@ -17,7 +17,11 @@ IMPORTANCE_URL="${IMPORTANCE_URL:-https://nominatim.org/data/wikimedia-importanc
 log() { echo "[$(date '+%Y-%m-%d %H:%M:%S')] $*"; }
 
 # --- Stage 1: download planet (no osmium needed; resumable) ---
-if [ -f "$PLANET" ]; then
+# A later-stage file makes the planet unnecessary: after "reclaim space"
+# removed it, a re-run (e.g. to rebuild the index) must not re-download 87GB.
+if [ -f "$LOCATED" ] || [ -f "$FILTERED" ]; then
+	log "filtered/located present, skipping planet download"
+elif [ -f "$PLANET" ]; then
 	log "planet present ($(du -h "$PLANET" | cut -f1)), skipping download"
 else
 	log "downloading planet from $URL (~80GB, resumable)..."
