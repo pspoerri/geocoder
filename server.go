@@ -154,7 +154,8 @@ func searchHandler(db *Index) http.HandlerFunc {
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), queryTimeout)
 		defer cancel()
-		res, err := Search(ctx, db, SearchQuery{Text: q, Limit: limit, Center: center, BBox: bbox})
+		res, err := Search(ctx, db, SearchQuery{Text: q, Limit: limit, Center: center, BBox: bbox,
+			Types: splitTypes(query.Get("type"))})
 		if err != nil {
 			if errors.Is(err, ErrQueryTooBroad) {
 				http.Error(w, err.Error(), http.StatusUnprocessableEntity)

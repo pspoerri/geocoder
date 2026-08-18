@@ -272,11 +272,12 @@ var probeCandidateCap = 5000
 
 // capsSearch reports whether searchRows may cap this query's FTS candidates.
 // The cap keeps the most important matches globally, so it must not apply
-// when a bbox could exclude all of them, nor when a Center would have pulled
-// a near-center minor match up from beyond the cap. Search's guard mirrors
-// this: whatever runs uncapped gets candidate-counted first.
+// when a bbox or type filter could exclude all of them, nor when a Center
+// would have pulled a near-center minor match up from beyond the cap.
+// Search's guard mirrors this: whatever runs uncapped gets candidate-counted
+// first.
 func (db *Index) capsSearch(sq SearchQuery) bool {
-	return db.ordered && sq.BBox == nil && sq.Center == nil
+	return db.ordered && sq.BBox == nil && sq.Center == nil && len(sq.Types) == 0
 }
 
 // ftsCandidates counts FTS matches, stopping at maxSearchCandidates+1: past
@@ -340,6 +341,7 @@ type SearchQuery struct {
 	Limit  int
 	Center *[2]float64 // lon, lat — proximity bias; nil to skip
 	BBox   *[4]float64 // minLon, minLat, maxLon, maxLat — hard filter; nil to skip
+	Types  []string    // restrict to these feature types (e.g. peak,water); empty = all
 }
 
 // proximityWeight scales the cos-corrected squared-degree distance penalty added
@@ -479,6 +481,12 @@ JOIN features f ON f.id = ft.rowid`
 	} else if b := sq.BBox; b != nil {
 		from += ` AND f.lon BETWEEN ? AND ? AND f.lat BETWEEN ? AND ?`
 		args = append(args, b[0], b[2], b[1], b[3])
+	}
+	if !capped && len(sq.Types) > 0 {
+		from += ` AND f.type IN (?` + strings.Repeat(`,?`, len(sq.Types)-1) + `)`
+		for _, t := range sq.Types {
+			args = append(args, t)
+		}
 	}
 	order := "- ? * f.importance"
 	if withBM25 {

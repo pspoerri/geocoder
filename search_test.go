@@ -388,3 +388,20 @@ func TestSearchCollapsesDuplicates(t *testing.T) {
 		t.Fatalf("same-named streets in different localities must both survive, got %v", res)
 	}
 }
+
+// ?type= on /search restricts results to the listed feature types, so
+// "rigi type=peak" returns the mountain even where a same-named village
+// would outrank it.
+func TestSearchTypeFilter(t *testing.T) {
+	db := indexOf(t, []Feature{
+		{Name: "Rigi", Type: "village", Lat: -1, Lon: 120, Importance: 0.55, OSM: "n1"},
+		{Name: "Rigi", Type: "peak", Lat: 47.06, Lon: 8.49, Importance: 0.48, OSM: "n2"},
+	})
+	res, err := Search(context.Background(), NewIndex(db), SearchQuery{Text: "rigi", Limit: 10, Types: []string{"peak", "water"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res) != 1 || res[0].Type != "peak" {
+		t.Fatalf("type=peak,water should return only the peak, got %v", res)
+	}
+}

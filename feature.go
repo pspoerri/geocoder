@@ -34,6 +34,8 @@ var typeZoom = map[string]int{
 	"country": 5, "state": 6, "region": 7, "province": 7,
 	"city": 11, "town": 12, "village": 13, "suburb": 13,
 	"neighbourhood": 14, "hamlet": 14, "locality": 14,
+	"island": 12, "water": 12, "glacier": 12, "ridge": 12,
+	"peak": 13, "pass": 14, "waterfall": 15,
 	"street": 16, "poi": 16, "address": 17,
 }
 

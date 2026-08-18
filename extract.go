@@ -19,26 +19,38 @@ func classify(tags map[string]string) string {
 	case "country", "state", "region", "province", "city", "town",
 		"village", "hamlet", "suburb", "neighbourhood", "locality":
 		return tags["place"]
-	case "island", "islet", "square":
-		return "poi" // named, but not a settlement; nw/place already keeps these
+	case "island", "islet":
+		return "island"
+	case "square":
+		return "poi" // named, but neither settlement nor natural feature
 	}
 	switch tags["highway"] {
 	case "motorway", "trunk", "primary", "secondary", "tertiary",
 		"residential", "unclassified", "living_street", "pedestrian", "road":
 		return "street"
 	}
-	// Named natural features: peaks/volcanoes (mountains), ridges/aretes (named
-	// mountain ranges like the Albis or Säntis chain), saddles (passes),
-	// glaciers, and water bodies (lakes, reservoirs).
+	// Named natural features get their own types so clients can filter them
+	// (?type=peak) and tell the Matterhorn from a kiosk without heuristics.
 	// ponytail: water/glacier as ways only — the biggest lakes (Geneva,
 	// Constance) are OSM multipolygon relations the node/way extractor skips;
 	// relation assembly is the upgrade if those need to appear.
 	switch tags["natural"] {
-	case "peak", "volcano", "ridge", "arete", "saddle", "glacier", "water":
-		return "poi"
+	case "peak", "volcano":
+		return "peak"
+	case "ridge", "arete":
+		return "ridge" // named ranges/chains (the Albis, the Säntis arete)
+	case "saddle":
+		return "pass"
+	case "glacier":
+		return "glacier"
+	case "water":
+		return "water" // named lakes, reservoirs
 	}
-	if tags["mountain_pass"] == "yes" || tags["waterway"] == "waterfall" {
-		return "poi" // mountain passes (Furka, Gotthard) and named waterfalls
+	if tags["mountain_pass"] == "yes" {
+		return "pass" // Furka, Gotthard
+	}
+	if tags["waterway"] == "waterfall" {
+		return "waterfall"
 	}
 	for _, k := range []string{"amenity", "shop", "tourism", "leisure", "historic", "office", "railway", "aeroway"} {
 		if tags[k] != "" {
@@ -58,7 +70,14 @@ func importance(typ string, population int) float64 {
 	base := map[string]float64{
 		"country": 1.0, "state": 0.9, "region": 0.85, "province": 0.85,
 		"city": 0.8, "town": 0.6, "village": 0.45, "suburb": 0.4,
-		"neighbourhood": 0.35, "hamlet": 0.3, "locality": 0.12,
+		"locality": 0.12,
+		// Named natural landmarks rank above minor settlement subdivisions
+		// (a named peak or lake beats a random hamlet or neighbourhood) and
+		// above generic POIs; the famous ones are lifted further by their
+		// Wikipedia prominence.
+		"island": 0.3, "peak": 0.25, "pass": 0.25, "water": 0.25,
+		"glacier": 0.25, "neighbourhood": 0.25, "ridge": 0.22,
+		"waterfall": 0.22, "hamlet": 0.22,
 		"poi": 0.2, "street": 0.18,
 	}
 	s := base[typ]

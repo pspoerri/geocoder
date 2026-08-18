@@ -16,17 +16,17 @@ func TestClassify(t *testing.T) {
 		{map[string]string{"highway": "residential"}, "street"},
 		{map[string]string{"highway": "motorway_link"}, ""}, // link roads skipped
 		{map[string]string{"amenity": "cafe"}, "poi"},
-		{map[string]string{"natural": "peak"}, "poi"},
-		{map[string]string{"natural": "ridge"}, "poi"}, // named range (e.g. the Albis)
-		{map[string]string{"natural": "arete"}, "poi"},
-		{map[string]string{"natural": "water"}, "poi"}, // named lake/reservoir
-		{map[string]string{"natural": "volcano"}, "poi"},
-		{map[string]string{"natural": "glacier"}, "poi"},
-		{map[string]string{"natural": "saddle"}, "poi"},
-		{map[string]string{"mountain_pass": "yes"}, "poi"},
-		{map[string]string{"waterway": "waterfall"}, "poi"},
+		{map[string]string{"natural": "peak"}, "peak"},
+		{map[string]string{"natural": "ridge"}, "ridge"}, // named range (e.g. the Albis)
+		{map[string]string{"natural": "arete"}, "ridge"},
+		{map[string]string{"natural": "water"}, "water"}, // named lake/reservoir
+		{map[string]string{"natural": "volcano"}, "peak"},
+		{map[string]string{"natural": "glacier"}, "glacier"},
+		{map[string]string{"natural": "saddle"}, "pass"},
+		{map[string]string{"mountain_pass": "yes"}, "pass"},
+		{map[string]string{"waterway": "waterfall"}, "waterfall"},
 		{map[string]string{"waterway": "river"}, ""}, // linear water skipped
-		{map[string]string{"place": "island"}, "poi"},
+		{map[string]string{"place": "island"}, "island"},
 		{map[string]string{"place": "square"}, "poi"},
 		{map[string]string{"place": "sea"}, ""}, // oceans/seas not indexed
 		{map[string]string{"natural": "tree"}, ""},

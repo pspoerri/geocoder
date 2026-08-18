@@ -4,7 +4,7 @@ Forward geocoding (`/search`) + timezone (`/timezone`) over a compact
 SQLite/FTS5 index built from OpenStreetMap. One static Go binary, three Go
 deps, no cgo.
 
-- `GET /search?q=&limit=&center=&bbox=&lang=` → ranked `[{name,type,lat,lon,importance,country,locality,place_name,timezone,zoom,bbox,osm_id,wikidata,...}]`
+- `GET /search?q=&limit=&center=&bbox=&type=&lang=` → ranked `[{name,type,lat,lon,importance,country,locality,place_name,timezone,zoom,bbox,osm_id,wikidata,...}]`
 - `GET /reverse?lat=&lon=&type=&lang=` → nearest named feature `{name,type,lat,lon,...,place_name,timezone,zoom,bbox}`
 - `GET /nearby?lat=&lon=&radius=&min_importance=&type=&limit=&lang=&exclude=` → prominent features around a point `[{...,distance_m}]`
 - `GET /timezone?lat=&lon=` → `{timezone}`
@@ -28,7 +28,11 @@ village 13 … address 17) and a `bbox` (`[minLon,minLat,maxLon,maxLat]`) sized
 to it, so a client can `fitBounds` directly. On `/reverse`, `type=` restricts
 candidates to a comma-separated list of feature types — e.g.
 `type=city,town,village,hamlet` answers "what settlement am I in"
-(Obermeilen), not the nearest bench. On `/search`,
+(Obermeilen), not the nearest bench. The same comma list works on `/search`
+and `/nearby`. Types: `country state region province city town village hamlet
+suburb neighbourhood locality island peak pass ridge glacier water waterfall
+street poi address` — natural features carry their own types on indexes built
+after Aug 2026; older files serve them as `poi`. On `/search`,
 `center=lon,lat` proximity-biases the ranking toward a point and
 `bbox=minLon,minLat,maxLon,maxLat` restricts results to a box (both GeoJSON
 lon,lat order). An exact (diacritic-folded) name match is always surfaced over
@@ -39,10 +43,11 @@ prefix matches that merely score higher — so `?q=säntis` returns the peak and
 `radius` km (default 10, max 50), ranked by importance with a distance
 penalty, each with `distance_m`. Around Zermatt that's the neighbouring
 villages and the Matterhorn — not every bench and street, because
-`min_importance` (default 0.3) keeps hamlets and Wikipedia-listed POIs
-(peaks, passes, lakes) and drops the rest. Lower it (`min_importance=0.2`
-includes peaks without a Wikipedia article, `0` includes everything) or filter
-with `type=village,poi` as needed.
+`min_importance` (default 0.3) keeps villages, islands and every
+Wikipedia-listed place (peaks, passes, lakes, hamlets) and drops the rest.
+Lower it (`min_importance=0.2` includes plain hamlets, neighbourhoods and
+article-less peaks, `0` includes everything) or filter with
+`type=village,peak` as needed.
 
 Place + POI + street + **address** granularity. Addresses are explicit OSM
 points (`addr:housenumber` + `addr:street`); house numbers and postcodes match
