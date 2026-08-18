@@ -348,7 +348,11 @@ func TestOrderByImportance(t *testing.T) {
 	}
 	idx := NewIndex(db)
 	if !idx.ordered {
-		t.Fatal("user_version=2 not stamped")
+		t.Fatal("ordered user_version not stamped")
+	}
+	var ver int
+	if err := db.QueryRow(`PRAGMA user_version`).Scan(&ver); err != nil || ver != 3 {
+		t.Fatalf("user_version = %d (%v), want 3 — adjust-importance.sh must refuse fresh builds", ver, err)
 	}
 	res, err := Search(context.Background(), idx, SearchQuery{Text: "parma", Limit: 5})
 	if err != nil || len(res) == 0 || res[0].Name != "Parma" {
