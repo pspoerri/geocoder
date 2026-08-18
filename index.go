@@ -206,7 +206,11 @@ var prominentFloorSQL = strconv.FormatFloat(prominentFloor, 'g', -1, 64)
 // first K matches" are "the K most important matches" — what lets searchRows
 // cap broad queries instead of ranking millions of candidates. Must run after
 // importance/country are final and before PopulateFTS/PopulateRtree (both
-// snapshot ids). Stamps user_version=2, the marker NewIndex probes for.
+// snapshot ids). Stamps user_version=3: >=2 is the ordered marker NewIndex
+// probes for; 3 additionally means the importance formula is post-64cb42c
+// (Wikipedia-gated wikidata bump), which keeps adjust-importance.sh — whose
+// job is retrofitting that formula onto version-2 files — from ever
+// subtracting from a fresh build.
 func OrderByImportance(db *sql.DB) error {
 	_, err := db.Exec(`
 CREATE TABLE features_ordered` + featuresDDL + `;
@@ -215,7 +219,7 @@ INSERT INTO features_ordered(` + featureInsertCols + `)
   FROM features ORDER BY importance DESC;
 DROP TABLE features;
 ALTER TABLE features_ordered RENAME TO features;
-PRAGMA user_version = 2;`)
+PRAGMA user_version = 3;`)
 	return err
 }
 

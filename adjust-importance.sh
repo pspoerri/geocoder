@@ -11,8 +11,9 @@
 # (https://nominatim.org/data/wikimedia-importance.csv.gz), and ~25% of the
 # index size in free disk for the journal. Run on the host, not in the
 # container (the compose mount is read-only). Stamps PRAGMA user_version=3 so
-# a re-run can't subtract twice; a fresh rebuild resets that to 2 and needs no
-# adjusting. Takes tens of minutes on a planet index (full table scan).
+# a re-run can't subtract twice; builds made after commit 64cb42c stamp 3
+# themselves (their importance is already correct), so this script refuses
+# them too. Takes tens of minutes on a planet index (full table scan).
 #
 # Known, bounded imperfection on v2 indexes: rowids stay ordered by the OLD
 # importance, so demoted rows sit slightly too early in the capped-search
@@ -28,7 +29,7 @@ command -v sqlite3 >/dev/null || { echo "sqlite3 not installed" >&2; exit 1; }
 
 ver=$(sqlite3 "$INDEX" 'PRAGMA user_version;')
 if [ "$ver" = "3" ]; then
-	echo "already adjusted (user_version=3), nothing to do"
+	echo "importance already correct (user_version=3: adjusted, or a post-64cb42c build), nothing to do"
 	exit 0
 fi
 
