@@ -76,8 +76,8 @@ func importance(typ string, population int) float64 {
 		// above generic POIs; the famous ones are lifted further by their
 		// Wikipedia prominence.
 		"island": 0.3, "peak": 0.25, "pass": 0.25, "water": 0.25,
-		"glacier": 0.25, "neighbourhood": 0.25, "ridge": 0.22,
-		"waterfall": 0.22, "hamlet": 0.22,
+		"glacier": 0.25, "neighbourhood": 0.24, "ridge": 0.22,
+		"waterfall": 0.22, "hamlet": 0.21,
 		"poi": 0.2, "street": 0.18,
 	}
 	s := base[typ]
