@@ -132,47 +132,22 @@ is green:
 
 **Index upload** (once, and for each new index). The index is not in the
 image; it lives on the `geocoder-data` volume claim. Until
-`/data/geocoder.sqlite` exists the geocoder pod crash-loops — expected. The
-image is `FROM scratch` (no shell), so the copy goes through a throwaway
-loader pod on the same claim:
+`/data/geocoder.sqlite` exists the `geocoder` container crash-loops —
+expected. The image is `FROM scratch` (no shell), so the copy goes through
+the `loader` container (busybox) in the same pod:
 
 ```bash
-NS=serve-geocoder
-kubectl -n $NS apply -f - <<'EOF'
-apiVersion: v1
-kind: Pod
-metadata: {name: loader}
-spec:
-  restartPolicy: Never
-  securityContext:
-    runAsNonRoot: true
-    runAsUser: 1000
-    fsGroup: 1000
-    seccompProfile: {type: RuntimeDefault}
-  containers:
-    - name: loader
-      image: busybox
-      command: [sleep, "86400"]
-      securityContext:
-        allowPrivilegeEscalation: false
-        readOnlyRootFilesystem: true
-        capabilities: {drop: ["ALL"]}
-      volumeMounts:
-        - {name: data, mountPath: /data}
-  volumes:
-    - name: data
-      persistentVolumeClaim: {claimName: geocoder-data}
-EOF
-kubectl -n $NS wait --for=condition=Ready pod/loader
-
-# Stream to a temp name (75 GB — takes a while), compare sizes, then rename.
-kubectl -n $NS exec -i loader -- sh -c 'cat > /data/geocoder.sqlite.part' < data/geocoder.sqlite
-ls -l data/geocoder.sqlite; kubectl -n $NS exec loader -- ls -l /data
-kubectl -n $NS exec loader -- mv /data/geocoder.sqlite.part /data/geocoder.sqlite
-
-kubectl -n $NS delete pod loader
-kubectl -n $NS delete pod -l app=geocoder   # restart on the new index
+SIZE=$(stat -f %z data/geocoder.sqlite)   # Linux: stat -c %s
+kubectl -n serve-geocoder exec -i deploy/geocoder -c loader -- sh -c "
+  cat > /data/geocoder.sqlite.part &&
+  [ \"\$(stat -c %s /data/geocoder.sqlite.part)\" = $SIZE ] &&
+  mv /data/geocoder.sqlite.part /data/geocoder.sqlite && echo OK" < data/geocoder.sqlite
+kubectl -n serve-geocoder delete pod -l app=geocoder
 ```
+
+The upload takes a while (75 GB) and prints `OK` only if every byte arrived
+and the file was renamed; without `OK`, rerun it. The last line restarts the
+pod on the new index.
 
 ## Test
 

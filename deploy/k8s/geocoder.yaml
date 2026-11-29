@@ -51,6 +51,18 @@ spec:
           volumeMounts:
             - {name: data, mountPath: /data, readOnly: true}
             - {name: tmp, mountPath: /tmp}   # SQLite temp spill
+        # Shell with write access to the index volume, for uploading a new
+        # index (README "Deploy"); the geocoder image is FROM scratch.
+        - name: loader
+          image: busybox:1.37
+          # trap: PID 1 ignores SIGTERM otherwise -> 30 s pod shutdown
+          command: [sh, -c, "trap exit TERM; while :; do sleep 3600 & wait; done"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: data, mountPath: /data}
       volumes:
         - name: data
           persistentVolumeClaim: {claimName: geocoder-data}
