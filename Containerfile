@@ -1,6 +1,6 @@
 # Pure-Go build (no cgo) -> static binary -> scratch. tzf embeds its timezone
 # data and modernc sqlite is pure Go, so no OS files or certs are needed.
-FROM golang:1.26 AS build
+FROM golang:1.27 AS build
 WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
