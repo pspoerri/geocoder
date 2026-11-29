@@ -1,0 +1,87 @@
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: serve-geocoder
+---
+# Holds /data/geocoder.sqlite (75 GB planet index), uploaded by hand — see
+# README "Deploy". Sized for two copies so a new index can be swapped in.
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: geocoder-data
+spec:
+  storageClassName: nvme
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 200Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: geocoder
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels: {app: geocoder}
+  template:
+    metadata:
+      labels: {app: geocoder}
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        fsGroup: 1000
+        seccompProfile: {type: RuntimeDefault}
+      containers:
+        - name: geocoder
+          image: geocoder
+          ports:
+            - {name: http, containerPort: 9008}
+          # No liveness probe / memory limit: startup on the planet index is
+          # slow and the opener uses up to ~4 GB of SQLite page cache.
+          readinessProbe:
+            httpGet: {path: /, port: http}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: data, mountPath: /data, readOnly: true}
+            - {name: tmp, mountPath: /tmp}   # SQLite temp spill
+      volumes:
+        - name: data
+          persistentVolumeClaim: {claimName: geocoder-data}
+        - name: tmp
+          emptyDir: {sizeLimit: 1Gi}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: geocoder
+spec:
+  selector: {app: geocoder}
+  ports:
+    - {name: http, port: 80, targetPort: http}
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: geocoder
+  annotations:
+    traefik.ingress.kubernetes.io/router.entrypoints: websecure
+    traefik.ingress.kubernetes.io/router.tls: "true"
+    traefik.ingress.kubernetes.io/router.tls.certresolver: letsencrypt
+spec:
+  rules:
+    - host: geocoder.rsp.li
+      http:
+        paths:
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: geocoder
+                port: {name: http}
