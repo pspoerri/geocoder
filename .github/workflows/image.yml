@@ -1,10 +1,12 @@
-# From hetzner-setup docs/app-image-workflow.yml (+ `file: Containerfile`).
-# Builds the image on a release tag (v1.2.3) and pushes it to GHCR as
-# ghcr.io/<owner>/<repo>:1.2.3. Needs no extra secrets.
+# From hetzner-setup docs/app-image-workflow.yml (+ `file: Containerfile`, :latest on main).
+# Builds the image on every push to main and on release tags (v1.2.3), and
+# pushes it to GHCR as ghcr.io/<owner>/<repo>:latest (+ :1.2.3 on tags).
+# Needs no extra secrets.
 name: image
 
 on:
   push:
+    branches: [main]
     tags: ["v*.*.*"]
   workflow_dispatch:
 
@@ -31,6 +33,7 @@ jobs:
           tags: |
             type=semver,pattern={{version}}
             type=sha
+            type=raw,value=latest
 
       - uses: docker/build-push-action@v6
         with:

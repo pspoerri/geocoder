@@ -124,9 +124,10 @@ Flux applies `deploy/k8s` from `main` into the namespace `serve-geocoder`;
 the service is public at <https://geocoder.rsp.li>. Don't `kubectl apply` by
 hand — Flux reverts it.
 
-**Release:** `git tag v0.2.0 && git push --tags` — the `image` workflow pushes
-`ghcr.io/pspoerri/geocoder:0.2.0` and `:latest`. The cluster runs `:latest`,
-which does not roll out by itself; once the workflow is green:
+**Release:** push to `main` — the `image` workflow pushes
+`ghcr.io/pspoerri/geocoder:latest` (a `v1.2.3` tag also pushes `:1.2.3`). The
+cluster runs `:latest`, which does not roll out by itself; once the workflow
+is green:
 `kubectl -n serve-geocoder delete pod -l app=geocoder`.
 
 **Index upload** (once, and for each new index). The index is not in the
