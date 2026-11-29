@@ -6,4 +6,4 @@ resources:
 images:
   - name: geocoder
     newName: ghcr.io/pspoerri/geocoder
-    newTag: "0.2.0"   # bump on each release (git tag v0.2.0 -> image 0.2.0)
+    newTag: latest   # no auto-rollout: delete the pod to pull a new image
