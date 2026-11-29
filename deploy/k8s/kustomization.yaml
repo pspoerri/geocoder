@@ -1,0 +1,9 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+namespace: serve-geocoder
+resources:
+  - geocoder.yaml
+images:
+  - name: geocoder
+    newName: ghcr.io/pspoerri/geocoder
+    newTag: "0.2.0"   # bump on each release (git tag v0.2.0 -> image 0.2.0)
