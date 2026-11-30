@@ -11,4 +11,7 @@ FROM scratch
 COPY --from=build /geocoder /geocoder
 EXPOSE 9008
 ENTRYPOINT ["/geocoder"]
-CMD ["serve", "-addr", ":9008", "-index", "/data/geocoder.sqlite"]
+# The -vN suffix is the index compatibility version: bump it when a release
+# needs a rebuilt index. Upload /data/geocoder-vN.sqlite first, then tag the
+# release; the rollout switches binary and index together.
+CMD ["serve", "-addr", ":9008", "-index", "/data/geocoder-v2.sqlite"]

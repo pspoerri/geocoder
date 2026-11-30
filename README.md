@@ -149,27 +149,37 @@ Flux rolls out. Pushes to `main` only build `:latest` and deploy nothing.
 The pod restarts on every release (`Recreate`); the first queries afterwards
 run against a cold page cache and can take seconds.
 
-**Index upload** (once, and for each new index). Release the binary that
-built an index before uploading it: an index is served correctly by its own
-or a newer binary, but an older binary does not know newer fast-path indexes
-(v0.6.0 on a `features_notable` file runs default `/nearby` ~150x slower). The index is not in the
-image; it lives on the `geocoder-data` volume claim. Until
-`/data/geocoder.sqlite` exists the `geocoder` container crash-loops —
-expected. The image is `FROM scratch` (no shell), so the copy goes through
-the `loader` container (busybox) in the same pod:
+**Index upload** (for each new compatibility version). The index is not in
+the image; it lives on the `geocoder-data` volume claim as
+`/data/geocoder-vN.sqlite`. `N` is the index compatibility version the image
+expects (the `-index` path in the `Containerfile`, currently `v2`): bump it
+when a release needs a rebuilt index, and leave it alone otherwise.
+
+| version | file | built by | planet dump |
+|---|---|---|---|
+| v1 | `geocoder.sqlite` | up to v0.6.0 | before 2026-07-02 |
+| v2 | `geocoder-v2.sqlite` | v0.7.0 | 2026-11-23 |
+
+Upgrade order: upload the new file next to the live one, then tag the
+release. Prod keeps serving the old file during the upload, the rollout
+switches binary and index together, and rolling back is the previous tag
+(its file is still there). Delete the old file once the new release has
+settled; the 200 Gi volume holds two indexes, not three. If the file an image
+expects is missing, the `geocoder` container crash-loops. The image is
+`FROM scratch` (no shell), so the copy goes through the `loader` container
+(busybox) in the same pod:
 
 ```bash
-SIZE=$(stat -f %z data/geocoder.sqlite)   # Linux: stat -c %s
+F=geocoder-v2.sqlite
+SIZE=$(stat -f %z data/$F)   # Linux: stat -c %s
 kubectl -n serve-geocoder exec -i deploy/geocoder -c loader -- sh -c "
-  cat > /data/geocoder.sqlite.part &&
-  [ \"\$(stat -c %s /data/geocoder.sqlite.part)\" = $SIZE ] &&
-  mv /data/geocoder.sqlite.part /data/geocoder.sqlite && echo OK" < data/geocoder.sqlite
-kubectl -n serve-geocoder delete pod -l app=geocoder
+  cat > /data/$F.part &&
+  [ \"\$(stat -c %s /data/$F.part)\" = $SIZE ] &&
+  mv /data/$F.part /data/$F && echo OK" < data/$F
 ```
 
 The upload takes a while (75 GB) and prints `OK` only if every byte arrived
-and the file was renamed; without `OK`, rerun it. The last line restarts the
-pod on the new index.
+and the file was renamed; without `OK`, rerun it.
 
 ## Test
 
