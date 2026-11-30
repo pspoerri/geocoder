@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -28,7 +29,8 @@ func OpenIndex(path string) (*sql.DB, error) {
 type Index struct {
 	*sql.DB
 	typeIdx bool // features_type_loc btree exists → typed reverse/nearby fast path
-	promIdx bool // features_prominent partial btree exists → nearby fast path
+	promIdx bool // features_prominent partial btree (importance >= 0.3) exists → nearby fast path
+	notable bool // features_notable partial btree (importance > 0.2) exists → nearby fast path below 0.3 too
 	ordered bool // user_version >= 2: rowids descend by importance → capped search
 	hasOSM  bool // osm column exists → stable ids in responses, /nearby ?exclude=
 }
@@ -47,7 +49,7 @@ func NewIndex(db *sql.DB) *Index {
 		idx.hasOSM = n > 0
 	}
 	rows, err := db.Query(`SELECT name FROM sqlite_schema
-		WHERE type='index' AND name IN ('features_type_loc','features_prominent')`)
+		WHERE type='index' AND name IN ('features_type_loc','features_prominent','features_notable')`)
 	if err != nil {
 		return idx
 	}
@@ -60,6 +62,8 @@ func NewIndex(db *sql.DB) *Index {
 				idx.typeIdx = true
 			case "features_prominent":
 				idx.promIdx = true
+			case "features_notable":
+				idx.notable = true
 			}
 		}
 	}
@@ -184,24 +188,36 @@ func PopulateRtree(db *sql.DB) error {
 }
 
 // CreateAttributeIndexes adds the btree fast-path indexes (typed spatial
-// lookups; the prominent-feature slice /nearby filters to by default). Called
+// lookups; the notable-feature slice /nearby filters to). features_notable
+// replaces the older features_prominent (importance >= 0.3), which files built
+// before it still carry and the server still uses: the wider predicate also
+// covers min_importance=0.2…0.3 — hamlets, neighbourhoods, article-less peaks —
+// which otherwise fell back to the ~150x slower rtree scan. Called
 // after the bulk insert — building an index once beats maintaining it during
 // 244M inserts — and safe to run on an existing index file to upgrade it in
 // place, no rebuild needed.
 func CreateAttributeIndexes(db *sql.DB) error {
 	_, err := db.Exec(`
 CREATE INDEX IF NOT EXISTS features_type_loc ON features(type, lat, lon, importance);
-CREATE INDEX IF NOT EXISTS features_prominent ON features(lat, lon, importance) WHERE importance >= ` + prominentFloorSQL + `;`)
+CREATE INDEX IF NOT EXISTS features_notable ON features(lat, lon, importance) WHERE importance > ` + notableFloorSQL + `;`)
 	return err
 }
 
-// prominentFloor is /nearby's default importance cutoff AND the partial
-// index's predicate. They must match — Nearby's fast path writes the floor as
-// a SQL literal so the planner can prove features_prominent applies; a
-// mismatch silently falls back to the ~100x slower rtree scan.
-const prominentFloor = 0.3
+// prominentFloor is /nearby's default importance cutoff AND the predicate of
+// the older partial index features_prominent; notableFloor (exclusive: plain
+// POIs sit at exactly 0.2) is the predicate of features_notable. Nearby's fast
+// path writes the matching floor as a SQL literal so the planner can prove the
+// partial index applies; a mismatch silently falls back to the ~100x slower
+// rtree scan.
+const (
+	prominentFloor = 0.3
+	notableFloor   = 0.2
+)
 
-var prominentFloorSQL = strconv.FormatFloat(prominentFloor, 'g', -1, 64)
+var (
+	prominentFloorSQL = strconv.FormatFloat(prominentFloor, 'g', -1, 64)
+	notableFloorSQL   = strconv.FormatFloat(notableFloor, 'g', -1, 64)
+)
 
 // OrderByImportance rewrites features so rowids ascend by descending
 // importance. FTS5 streams matches in rowid order, so on such an index "the
@@ -417,11 +433,103 @@ type SearchQuery struct {
 const proximityWeight = 2.0
 
 func Search(ctx context.Context, db *Index, sq SearchQuery) ([]Feature, error) {
-	match := ftsQuery(sq.Text)
-	if match == "" {
-		return nil, nil
-	}
 	limit := clampLimit(sq.Limit)
+	exact, main, err := searchPass(ctx, db, sq, sq.Text, "", limit)
+	if err != nil {
+		return nil, err
+	}
+	// "paris france", "bahnhofstrasse 1 zürich schweiz": the country column
+	// holds ISO codes, so a trailing country NAME matches nothing useful (and
+	// as an AND term it can empty the result). Read it as a filter instead and
+	// run the rest of the query inside that country. Both readings compete:
+	// exact names from either are ranked by importance, so "new mexico" still
+	// leads with the US state rather than something called "New" in Mexico.
+	// Best-effort: the plain reading above already stands on its own.
+	if rest, cc := splitCountry(sq.Text); cc != "" {
+		if e2, m2, err := searchPass(ctx, db, sq, rest, cc, limit); err == nil {
+			// The country reading's broad rows lead unless only the plain
+			// reading found an exact name ("new guinea" is not "new…" in Guinea).
+			if len(exact) > 0 && len(e2) == 0 {
+				main = append(main, m2...)
+			} else {
+				main = append(m2, main...)
+			}
+			exact = append(exact, e2...)
+			slices.SortStableFunc(exact, func(a, b Feature) int { return cmp.Compare(b.Importance, a.Importance) })
+		}
+	}
+
+	out := make([]Feature, 0, limit)
+	add := func(f Feature) {
+		for _, g := range out {
+			if sameFeature(f, g) {
+				return // keep the earlier (better-ranked) row
+			}
+		}
+		out = append(out, f)
+	}
+	for _, f := range exact {
+		add(f)
+	}
+	for _, f := range main {
+		add(f)
+	}
+	if len(out) > limit {
+		out = out[:limit]
+	}
+	return out, nil
+}
+
+// countryByName maps a folded country name in any language OSM carries
+// ("france", "schweiz", "suisse") to its ISO code; set once at startup from
+// the same place=country rows as countryNames. Nil disables the country
+// reading of queries.
+var countryByName map[string]string
+
+// indexCountryNames inverts LoadCountryNames' result for splitCountry. A name
+// claimed by two countries is dropped as ambiguous.
+func indexCountryNames(names map[string]map[string]string) map[string]string {
+	m := map[string]string{}
+	for cc, byLang := range names {
+		for _, n := range byLang {
+			k := foldKey(n)
+			if prev, ok := m[k]; ok && prev != cc {
+				m[k] = "" // ambiguous; kept as a tombstone so a third claim can't revive it
+			} else if !ok {
+				m[k] = cc
+			}
+		}
+	}
+	return m
+}
+
+// splitCountry peels a trailing country name (longest first) off a query:
+// "paris, france" → ("paris,", "FR"). cc is "" when the query does not end in
+// one or would be nothing but the country.
+func splitCountry(q string) (rest, cc string) {
+	toks := queryTokens(q)
+	for n := min(5, len(toks)-1); n >= 1; n-- {
+		if cc := countryByName[foldKey(strings.Join(toks[len(toks)-n:], " "))]; cc != "" {
+			return strings.Join(toks[:len(toks)-n], " "), cc
+		}
+	}
+	return "", ""
+}
+
+// searchPass runs one reading of the query — text, optionally restricted to a
+// country — and returns its exact-name rows and its broad ranked rows.
+func searchPass(ctx context.Context, db *Index, sq SearchQuery, text, cc string, limit int) (exact, main []Feature, err error) {
+	match := ftsQuery(text)
+	if match == "" {
+		return nil, nil, nil
+	}
+	// in() scopes a MATCH expression to the country, when there is one.
+	in := func(expr string) string {
+		if cc == "" {
+			return expr
+		}
+		return "(" + expr + `) AND country:"` + strings.ToLower(cc) + `"`
+	}
 
 	// Guard: a short prefix ("par"*, "a"*) expands to millions of candidate
 	// rows, and the blended ORDER BY forces scoring+joining+sorting every one
@@ -432,40 +540,41 @@ func Search(ctx context.Context, db *Index, sq SearchQuery) ([]Feature, error) {
 	// before. Capped queries need no guard: searchRows never ranks more than
 	// the cap there.
 	if !db.capsSearch(sq) {
-		if n, err := ftsCandidates(ctx, db, match); err == nil && n > maxSearchCandidates {
-			match = ftsQueryOpt(sq.Text, false)
-			n, err = ftsCandidates(ctx, db, match)
+		if n, err := ftsCandidates(ctx, db, in(match)); err == nil && n > maxSearchCandidates {
+			match = ftsQueryOpt(text, false)
+			n, err = ftsCandidates(ctx, db, in(match))
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if n > maxSearchCandidates {
-				return nil, ErrQueryTooBroad
+				return nil, nil, ErrQueryTooBroad
 			}
 		}
 	}
 
 	// The broad ranked result: prefix-matched, scored by bm25 + importance.
-	// 2x over-fetch feeds the duplicate collapse below without emptying the page.
-	var main []Feature
-	var err error
-	if db.capsSearch(sq) && hasShortToken(sq.Text) {
-		// bm25 is too costly here (see hasShortToken). Its useful effect on a
-		// short prefix was preferring rows matched by their own name over rows
-		// matched through a translation ("zü" → Zürich, not every country the
-		// Dutch call "Zuid-…"), so take name matches first, by importance, and
-		// only top up from the other columns.
-		if main, err = searchRows(ctx, db, "name:("+match+")", sq, 2*limit, false); err != nil {
-			return nil, err
+	// 2x over-fetch feeds the duplicate collapse in Search without emptying
+	// the page.
+	if db.capsSearch(sq) && (hasShortToken(text) || cc != "") {
+		// bm25 is too costly here: see hasShortToken, and a country term is the
+		// same problem — its doclist is every feature in the country (~1s for
+		// "berlin germany"). bm25's useful effect on a short prefix was
+		// preferring rows matched by their own name over rows matched through a
+		// translation ("zü" → Zürich, not every country the Dutch call
+		// "Zuid-…"), so take name matches first, by importance, and only top up
+		// from the other columns.
+		if main, err = searchRows(ctx, db, in("name:("+match+")"), sq, 2*limit, false); err != nil {
+			return nil, nil, err
 		}
 		if len(main) < 2*limit {
-			rest, err := searchRows(ctx, db, match, sq, 2*limit, false)
+			rest, err := searchRows(ctx, db, in(match), sq, 2*limit, false)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
-			main = append(main, rest...) // duplicates collapse in add() below
+			main = append(main, rest...) // duplicates collapse in Search
 		}
-	} else if main, err = searchRows(ctx, db, match, sq, 2*limit, true); err != nil {
-		return nil, err
+	} else if main, err = searchRows(ctx, db, in(match), sq, 2*limit, true); err != nil {
+		return nil, nil, err
 	}
 
 	// An exact-name probe, ordered by importance alone. bm25 punishes a rich
@@ -482,7 +591,7 @@ func Search(ctx context.Context, db *Index, sq SearchQuery) ([]Feature, error) {
 	// Albis", and with alt every "Universität München"), which can outrank the
 	// exact row and would otherwise crowd it out before the filter below runs.
 	// ponytail: 100 eyeballed; raise if a real query shows the exact row deeper.
-	want := []string{foldKey(sq.Text), foldKey(unUmlaut(sq.Text))}
+	want := []string{foldKey(text), foldKey(unUmlaut(text))}
 	isExact := func(f Feature) bool {
 		if slices.Contains(want, foldKey(f.Name)) {
 			return true
@@ -494,29 +603,8 @@ func Search(ctx context.Context, db *Index, sq SearchQuery) ([]Feature, error) {
 		}
 		return false
 	}
-	exact, _ := searchRows(ctx, db, namePhrase(sq.Text), sq, 100, false)
-
-	out := make([]Feature, 0, limit)
-	add := func(f Feature) {
-		for _, g := range out {
-			if sameFeature(f, g) {
-				return // keep the earlier (better-ranked) row
-			}
-		}
-		out = append(out, f)
-	}
-	for _, f := range exact {
-		if isExact(f) {
-			add(f)
-		}
-	}
-	for _, f := range main {
-		add(f)
-	}
-	if len(out) > limit {
-		out = out[:limit]
-	}
-	return out, nil
+	probe, _ := searchRows(ctx, db, in(namePhrase(text)), sq, 100, false)
+	return slices.DeleteFunc(probe, func(f Feature) bool { return !isExact(f) }), main, nil
 }
 
 // sameFeature reports whether two result rows describe one real-world thing.
@@ -720,7 +808,17 @@ func Nearby(ctx context.Context, db *Index, lat, lon, radiusKm, minImportance fl
 	// node + summit station: "Gornergrat"); keep the better-ranked one.
 	var rows *sql.Rows
 	var err error
-	if (len(types) > 0 && db.typeIdx) || (len(types) == 0 && minImportance >= prominentFloor && db.promIdx) {
+	// Which partial index covers this floor, as the literal predicate the
+	// planner needs to see ("" = none; typed queries use features_type_loc).
+	partial := ""
+	switch {
+	case len(types) > 0:
+	case db.notable && minImportance > notableFloor:
+		partial = `importance > ` + notableFloorSQL
+	case db.promIdx && minImportance >= prominentFloor:
+		partial = `importance >= ` + prominentFloorSQL
+	}
+	if (len(types) > 0 && db.typeIdx) || partial != "" {
 		// Btree fast path: the rtree box for radius=50 around a city holds
 		// ~1.1M candidates joined row-by-row just to keep the ~10k that pass
 		// the importance floor (~0.9s); a covering btree scans only the typed
@@ -737,8 +835,8 @@ func Nearby(ctx context.Context, db *Index, lat, lon, radiusKm, minImportance fl
 			}
 		} else {
 			// The floor as a literal (not a bind) lets the planner prove the
-			// partial index features_prominent applies.
-			inner = `importance >= ` + prominentFloorSQL + ` AND ` + inner
+			// partial index applies.
+			inner = partial + ` AND ` + inner
 		}
 		args = append(args, lat-d, lat+d, lon-lonD, lon+lonD, minImportance,
 			lat, lat, lon, lon, k, d*d,

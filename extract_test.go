@@ -1,6 +1,7 @@
 package main
 
 import (
+	"math"
 	"strings"
 	"testing"
 
@@ -126,5 +127,45 @@ func TestWayFeatureCentroid(t *testing.T) {
 	}
 	if f.Lat < 47.0 || f.Lat > 47.2 {
 		t.Fatalf("centroid lat %v not between node lats", f.Lat)
+	}
+}
+
+// Big lakes are multipolygon relations: the feature sits at the mean of the
+// outer ways' nodes; inner rings, rivers and non-multipolygons are ignored.
+func TestRelationFeature(t *testing.T) {
+	ways := map[osm.WayID]waySum{
+		1: {lat: 47.2 + 47.3, lon: 8.6 + 8.7, n: 2},
+		2: {lat: 47.4, lon: 8.5, n: 1},
+		3: {lat: 10, lon: 10, n: 1}, // inner: an island in the lake
+	}
+	members := osm.Members{
+		{Type: osm.TypeWay, Ref: 1, Role: "outer"},
+		{Type: osm.TypeWay, Ref: 2, Role: ""},
+		{Type: osm.TypeWay, Ref: 3, Role: "inner"},
+		{Type: osm.TypeNode, Ref: 1, Role: "label"},
+	}
+	lake := &osm.Relation{ID: 332617, Members: members, Tags: osm.Tags{
+		{Key: "type", Value: "multipolygon"}, {Key: "natural", Value: "water"},
+		{Key: "name", Value: "Zürichsee"}, {Key: "name:en", Value: "Lake Zurich"}, {Key: "wikidata", Value: "Q14407"},
+	}}
+	f, ok := relationFeature(lake, ways)
+	if !ok || f.Type != "water" || f.OSM != "r332617" || f.Names["en"] != "Lake Zurich" || f.Wikidata != "Q14407" {
+		t.Fatalf("lake = %+v ok=%v", f, ok)
+	}
+	if math.Abs(f.Lat-47.3) > 1e-9 || math.Abs(f.Lon-8.6) > 1e-9 {
+		t.Fatalf("lake centroid = %v,%v, want 47.3,8.6", f.Lat, f.Lon)
+	}
+	for name, tags := range map[string]osm.Tags{
+		"river":        {{Key: "type", Value: "multipolygon"}, {Key: "natural", Value: "water"}, {Key: "water", Value: "river"}, {Key: "name", Value: "Rhein"}},
+		"boundary":     {{Key: "type", Value: "boundary"}, {Key: "place", Value: "island"}, {Key: "name", Value: "X"}},
+		"unnamed":      {{Key: "type", Value: "multipolygon"}, {Key: "natural", Value: "water"}},
+		"campus (poi)": {{Key: "type", Value: "multipolygon"}, {Key: "amenity", Value: "university"}, {Key: "name", Value: "ETH"}},
+	} {
+		if f, ok := relationFeature(&osm.Relation{ID: 1, Members: members, Tags: tags}, ways); ok {
+			t.Errorf("%s relation should be skipped, got %+v", name, f)
+		}
+	}
+	if _, ok := relationFeature(lake, map[osm.WayID]waySum{}); ok {
+		t.Error("relation with no located member ways should be skipped")
 	}
 }

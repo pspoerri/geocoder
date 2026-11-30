@@ -2,6 +2,9 @@
 # In-place upgrade of an existing geocoder.sqlite: adds the btree fast-path
 # indexes for typed /reverse and filtered /nearby (typed reverse worst case
 # ~259s -> ~50ms, default-radius-50 /nearby ~0.9s -> ~10ms on a planet index).
+# features_notable (importance > 0.2) supersedes the older features_prominent
+# (>= 0.3): it also covers /nearby?min_importance=0.21..0.3. A file that has
+# features_prominent keeps it; drop it by hand to reclaim the space.
 # No rebuild, no schema change; the server detects the indexes at next start.
 # Idempotent — safe to re-run; an interrupted run leaves the index unchanged.
 #
@@ -30,7 +33,7 @@ echo "adding btree indexes to $INDEX ..."
 time sqlite3 "$INDEX" >/dev/null <<'SQL'
 PRAGMA busy_timeout = 60000;
 CREATE INDEX IF NOT EXISTS features_type_loc ON features(type, lat, lon, importance);
-CREATE INDEX IF NOT EXISTS features_prominent ON features(lat, lon, importance) WHERE importance >= 0.3;
+CREATE INDEX IF NOT EXISTS features_notable ON features(lat, lon, importance) WHERE importance > 0.2;
 SQL
 sqlite3 "$INDEX" "SELECT ' - ' || name FROM sqlite_schema WHERE type='index' ORDER BY name;"
 echo "done — restart the geocoder server to pick the indexes up."

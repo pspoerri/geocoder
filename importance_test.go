@@ -2,8 +2,10 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -104,5 +106,52 @@ func TestApplyImportanceRanksLandmarkOverReplica(t *testing.T) {
 	// shipped index doesn't carry ~17M unused rows.
 	if _, err := db.Exec(`SELECT 1 FROM wikidata_importance LIMIT 1`); err == nil {
 		t.Fatal("wikidata_importance should be dropped after ApplyImportance")
+	}
+}
+
+// The article bump applies to measured importance too: a village with a stub
+// article must not outrank a famous peak of the same name (the Rigi case).
+func TestApplyImportanceLandmarkBeatsVillageWithArticle(t *testing.T) {
+	db, err := OpenIndex(filepath.Join(t.TempDir(), "x.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if err := CreateSchema(db); err != nil {
+		t.Fatal(err)
+	}
+	if err := InsertFeatures(db, []Feature{
+		{Name: "Rigi", Type: "village", Importance: importance("village", 0), Wikidata: "Q24631213"},
+		{Name: "Rigi", Type: "peak", Importance: importance("peak", 0), Wikidata: "Q15291"},
+		{Name: "Rigi", Type: "village", Importance: importance("village", 0), Wikidata: "Q1"}, // QID without article
+	}); err != nil {
+		t.Fatal(err)
+	}
+	tsv := "language\ttype\ttitle\timportance\twikidata_id\n" +
+		"id\ta\tRigi_(desa)\t0.21\tQ24631213\n" +
+		"de\ta\tRigi\t0.4765\tQ15291\n"
+	if err := LoadWikidataImportance(db, writeTSV(t, tsv)); err != nil {
+		t.Fatal(err)
+	}
+	if err := ApplyImportance(db); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.Query(`SELECT type, wikidata, importance FROM features ORDER BY importance DESC`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got []string
+	for rows.Next() {
+		var typ, qid string
+		var imp float64
+		if err := rows.Scan(&typ, &qid, &imp); err != nil {
+			t.Fatal(err)
+		}
+		got = append(got, fmt.Sprintf("%s %s %.4f", typ, qid, imp))
+	}
+	want := []string{"peak Q15291 0.5765", "village Q24631213 0.5500", "village Q1 0.4500"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("order = %v, want %v", got, want)
 	}
 }

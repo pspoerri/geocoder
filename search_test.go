@@ -473,3 +473,46 @@ func TestClampLimitAndShortToken(t *testing.T) {
 		}
 	}
 }
+
+// A trailing country name is a filter, not a search term — the country column
+// holds ISO codes — but the plain reading still competes: "new mexico" is a
+// US state, not something called "New" in Mexico.
+func TestSearchTrailingCountryName(t *testing.T) {
+	old := countryByName
+	countryByName = indexCountryNames(map[string]map[string]string{
+		"FR": {"": "France", "de": "Frankreich"},
+		"MX": {"": "México", "en": "Mexico"},
+		"CH": {"": "Schweiz/Suisse/Svizzera/Svizra", "de": "Schweiz", "en": "Switzerland"},
+		"CG": {"en": "Congo"}, "CD": {"en": "Congo"}, // ambiguous → ignored
+	})
+	t.Cleanup(func() { countryByName = old })
+	db := indexOf(t, []Feature{
+		{Name: "Paris", Type: "city", Country: "FR", Importance: 1.15, Lat: 48.85, Lon: 2.35},
+		{Name: "Paris", Type: "town", Country: "US", Importance: 0.88, Lat: 33.66, Lon: -95.55},
+		{Name: "Paris France Boutique", Type: "poi", Country: "SG", Importance: 0.2, Lat: 1.3, Lon: 103.8},
+		{Name: "New Mexico", Type: "state", Country: "US", Importance: 1.2, Lat: 34.5, Lon: -106},
+		{Name: "New", Type: "poi", Country: "MX", Importance: 0.2, Lat: 19.4, Lon: -99.1},
+		{Name: "Bahnhofstrasse 1", Type: "address", Country: "CH", Locality: "Zürich", Importance: 0.1, Lat: 47.37, Lon: 8.54},
+		{Name: "Brazzaville", Type: "city", Country: "CG", Importance: 1.0, Lat: -4.27, Lon: 15.27},
+	})
+	for q, want := range map[string]string{
+		"paris france":                    "Paris, FR",
+		"Paris, Frankreich":               "Paris, FR",
+		"new mexico":                      "New Mexico, US",
+		"bahnhofstrasse 1 zürich schweiz": "Bahnhofstrasse 1, CH",
+	} {
+		res, err := Search(context.Background(), NewIndex(db), SearchQuery{Text: q, Limit: 5})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res) == 0 || res[0].Name+", "+res[0].Country != want {
+			t.Errorf("query %q: top = %+v, want %s", q, res, want)
+		}
+	}
+	if rest, cc := splitCountry("brazzaville congo"); cc != "" {
+		t.Errorf("ambiguous country name split to (%q, %q)", rest, cc)
+	}
+	if rest, cc := splitCountry("france"); cc != "" {
+		t.Errorf("bare country name split to (%q, %q)", rest, cc)
+	}
+}

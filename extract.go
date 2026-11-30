@@ -31,9 +31,8 @@ func classify(tags map[string]string) string {
 	}
 	// Named natural features get their own types so clients can filter them
 	// (?type=peak) and tell the Matterhorn from a kiosk without heuristics.
-	// ponytail: water/glacier as ways only — the biggest lakes (Geneva,
-	// Constance) are OSM multipolygon relations the node/way extractor skips;
-	// relation assembly is the upgrade if those need to appear.
+	// The biggest lakes (Geneva, Constance) are multipolygon relations; those
+	// come in through classifyRelation.
 	switch tags["natural"] {
 	case "peak", "volcano":
 		return "peak"
@@ -62,8 +61,8 @@ func classify(tags map[string]string) string {
 
 // importance is a heuristic rank in roughly [0, 1.3]. It's the floor: when a
 // feature's Wikidata QID appears in the `-importance` table at build,
-// ApplyImportance lifts this to the real Wikipedia prominence (plus a small
-// bump for being listed at all). A bare wikidata tag earns nothing here:
+// ApplyImportance lifts this to the real Wikipedia prominence when that is
+// higher, plus a small bump for being listed at all. A bare wikidata tag earns nothing here:
 // bot imports gave a QID to nearly every village on earth, and that noise
 // once ranked a random Indonesian village above the Rigi.
 func importance(typ string, population int) float64 {
@@ -120,26 +119,29 @@ func localizedNames(tags map[string]string, primary string) (map[string]string, 
 	return names, strings.Join(alts, " ")
 }
 
-func nodeFeature(n *osm.Node) (Feature, bool) {
-	tags := n.TagMap()
+// namedFeature builds the row for a named, classified OSM object of type typ
+// at a point; nodes, ways and relations differ only in where the point and the
+// id come from.
+func namedFeature(tags map[string]string, typ string, lat, lon float64, id string) (Feature, bool) {
 	name := tags["name"]
-	if name == "" {
-		return Feature{}, false
-	}
-	typ := classify(tags)
-	if typ == "" {
+	if name == "" || typ == "" {
 		return Feature{}, false
 	}
 	names, alt := localizedNames(tags, name)
 	return Feature{
-		Name: name, NameEn: names["en"], Names: names, Type: typ, Lat: n.Lat, Lon: n.Lon,
+		Name: name, NameEn: names["en"], Names: names, Type: typ, Lat: lat, Lon: lon,
 		Importance: importance(typ, atoi(tags["population"])),
 		Country:    tags["addr:country"], Locality: tags["addr:city"],
-		Alt: alt, Wikidata: tags["wikidata"], OSM: osmID("n", int64(n.ID)),
+		Alt: alt, Wikidata: tags["wikidata"], OSM: id,
 	}, true
 }
 
-// osmID renders a stable OSM identifier ("n240109189", "w38240000") clients
+func nodeFeature(n *osm.Node) (Feature, bool) {
+	tags := n.TagMap()
+	return namedFeature(tags, classify(tags), n.Lat, n.Lon, osmID("n", int64(n.ID)))
+}
+
+// osmID renders a stable OSM identifier ("n240109189", "w38240000", "r332617") clients
 // can match exactly across rebuilds — unlike rowids, which OrderByImportance
 // reassigns every build.
 func osmID(kind string, id int64) string {
@@ -148,25 +150,110 @@ func osmID(kind string, id int64) string {
 
 func wayFeature(w *osm.Way) (Feature, bool) {
 	tags := w.TagMap()
-	name := tags["name"]
-	if name == "" {
-		return Feature{}, false
-	}
-	typ := classify(tags)
-	if typ == "" {
-		return Feature{}, false
-	}
 	lat, lon, ok := centroid(w)
 	if !ok {
 		return Feature{}, false
 	}
-	names, alt := localizedNames(tags, name)
-	return Feature{
-		Name: name, NameEn: names["en"], Names: names, Type: typ, Lat: lat, Lon: lon,
-		Importance: importance(typ, atoi(tags["population"])),
-		Country:    tags["addr:country"], Locality: tags["addr:city"],
-		Alt: alt, Wikidata: tags["wikidata"], OSM: osmID("w", int64(w.ID)),
-	}, true
+	return namedFeature(tags, classify(tags), lat, lon, osmID("w", int64(w.ID)))
+}
+
+// classifyRelation returns the feature type for a multipolygon relation, or ""
+// to skip. Only the natural areas that are too big to be a single way: the
+// lakes people actually search for (Zürichsee, Lac Léman, Bodensee), glaciers
+// and islands. Rivers are skipped — a river is dozens of same-named riverbank
+// polygons, none of which is "the Rhine".
+// ponytail: boundaries (type=boundary) stay out — the place nodes already
+// cover settlements and countries; other multipolygons (campuses, parks) are
+// the next thing to let in if POIs mapped that way are missed.
+func classifyRelation(tags map[string]string) string {
+	if tags["type"] != "multipolygon" || tags["name"] == "" {
+		return ""
+	}
+	switch typ := classify(tags); typ {
+	case "glacier", "island":
+		return typ
+	case "water":
+		switch tags["water"] {
+		case "river", "stream", "canal", "ditch", "drain":
+			return ""
+		}
+		return typ
+	}
+	return ""
+}
+
+// waySum accumulates a way's node coordinates so several ways can be averaged
+// into one relation centroid, each node weighing the same.
+type waySum struct {
+	lat, lon float64
+	n        int
+}
+
+func sumWay(w *osm.Way) (s waySum) {
+	for _, wn := range w.Nodes {
+		if wn.Lat == 0 && wn.Lon == 0 {
+			continue
+		}
+		s.lat += wn.Lat
+		s.lon += wn.Lon
+		s.n++
+	}
+	return s
+}
+
+// outerWays lists the member ways that outline a relation (islands in a lake
+// are "inner" and would only pull the centroid around).
+func outerWays(r *osm.Relation) []osm.WayID {
+	var ids []osm.WayID
+	for _, m := range r.Members {
+		if m.Type == osm.TypeWay && m.Role != "inner" {
+			ids = append(ids, osm.WayID(m.Ref))
+		}
+	}
+	return ids
+}
+
+// relationFeature places a multipolygon at the mean of its outline nodes.
+// ponytail: a node mean, like centroid() — for a crescent (Lac Léman) the
+// point can land on the shore; a true polygon centroid is the upgrade.
+func relationFeature(r *osm.Relation, ways map[osm.WayID]waySum) (Feature, bool) {
+	tags := r.TagMap()
+	typ := classifyRelation(tags)
+	if typ == "" {
+		return Feature{}, false
+	}
+	var s waySum
+	for _, id := range outerWays(r) {
+		w := ways[id]
+		s.lat, s.lon, s.n = s.lat+w.lat, s.lon+w.lon, s.n+w.n
+	}
+	if s.n == 0 {
+		return Feature{}, false // members missing from the extract
+	}
+	return namedFeature(tags, typ, s.lat/float64(s.n), s.lon/float64(s.n), osmID("r", int64(r.ID)))
+}
+
+// relationWays pre-scans the file's relations (they come last in a PBF, after
+// the ways the main pass needs to have measured) and returns the member ways
+// whose coordinates the main pass must keep.
+func relationWays(path string) (map[osm.WayID]waySum, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	scanner := osmpbf.New(context.Background(), f, runtime.GOMAXPROCS(-1))
+	defer scanner.Close()
+	scanner.SkipNodes, scanner.SkipWays = true, true
+	ways := map[osm.WayID]waySum{}
+	for scanner.Scan() {
+		if r, ok := scanner.Object().(*osm.Relation); ok && classifyRelation(r.TagMap()) != "" {
+			for _, id := range outerWays(r) {
+				ways[id] = waySum{}
+			}
+		}
+	}
+	return ways, scanner.Err()
 }
 
 // addressFeature emits an explicit OSM address point (addr:housenumber +
@@ -307,6 +394,10 @@ func absi(x int) int {
 }
 
 func extract(path string, emit func(Feature)) error {
+	relWays, err := relationWays(path)
+	if err != nil {
+		return err
+	}
 	f, err := os.Open(path)
 	if err != nil {
 		return err
@@ -336,7 +427,19 @@ func extract(path string, emit func(Feature)) error {
 				a.OSM = osmID("n", int64(o.ID))
 				emit(a)
 			}
+		case *osm.Relation:
+			if feat, ok := relationFeature(o, relWays); ok {
+				if feat.Locality == "" {
+					loc, city := grid.nearest(feat.Lat, feat.Lon)
+					feat.Locality = loc
+					feat.Alt = addCity(feat.Alt, city, loc)
+				}
+				emit(feat)
+			}
 		case *osm.Way:
+			if _, ok := relWays[o.ID]; ok {
+				relWays[o.ID] = sumWay(o)
+			}
 			tags := o.TagMap()
 			lat, lon, hasGeom := centroid(o)
 			if feat, ok := wayFeature(o); ok {

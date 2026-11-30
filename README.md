@@ -12,7 +12,10 @@ deps, no cgo.
 `/search` accepts up to 8 words / 200 bytes in `q` (400 beyond that) and
 `limit` up to 50 on `/search` and `/nearby` (default 10). An exact match on
 any of a feature's names counts — the local one or any `name:<lang>` — so
-`munich`, `München` and `muenchen` all lead with the Bavarian capital.
+`munich`, `München` and `muenchen` all lead with the Bavarian capital. A
+trailing country name in any language is read as a filter (`paris france`,
+`bahnhofstrasse 1 zürich schweiz`); states and regions are not (`springfield
+illinois`).
 Responses are gzip-compressed on request and cacheable for an hour.
 
 `?lang=xx` localizes: `name` becomes the `name:xx` value when OSM has one
@@ -20,7 +23,7 @@ Responses are gzip-compressed on request and cacheable for an hour.
 so clients can pick their own), and `country_name` renders the ISO `country`
 code in that language ("Suisse", "Schweiz" — English without `lang`), sourced
 from the indexed `place=country` features themselves. Rows carry two stable,
-rebuild-proof identifiers: `osm_id` ("n"/"w" + OSM id; indexes built before
+rebuild-proof identifiers: `osm_id` ("n"/"w"/"r" + OSM id; indexes built before
 the column simply omit it) and `wikidata` (QID) where OSM has one — use them
 for exact matching instead of name heuristics. `/search` collapses duplicate
 rows (same Wikidata entity, or same folded name within ~5 km and not in
@@ -51,14 +54,17 @@ penalty, each with `distance_m`. Around Zermatt that's the neighbouring
 villages and the Matterhorn — not every bench and street, because
 `min_importance` (default 0.3) keeps villages, islands and every
 Wikipedia-listed place (peaks, passes, lakes, hamlets) and drops the rest.
-Lower it (`min_importance=0.2` includes plain hamlets, neighbourhoods and
-article-less peaks, `0` includes everything) or filter with
-`type=village,peak` as needed.
+Lower it (`min_importance=0.21` includes plain hamlets, neighbourhoods and
+article-less peaks and is still index-backed; `0.2` and below add every plain
+POI and street and scan the whole radius — about a second at `radius=50`) or
+filter with `type=village,peak` as needed.
 
 Place + POI + street + **address** granularity. Addresses are explicit OSM
 points (`addr:housenumber` + `addr:street`); house numbers and postcodes match
 exactly, e.g. `?q=bahnhofstrasse 1 zürich`. Reverse returns the nearest feature
 (via an R*Tree), preferring places/streets/addresses over micro-POIs.
+Lakes, glaciers and islands mapped as multipolygon relations (Zürichsee, Lac
+Léman) are indexed at the mean of their outline; rivers are not.
 Out of scope: address interpolation (implied number ranges), admin-polygon
 containment ("which city contains this point"), and PMTiles/map rendering —
 see `docs/superpowers/specs/`.
@@ -74,6 +80,7 @@ osmium tags-filter planet.osm.pbf \
   n/place w/highway nw/name \
   nw/amenity nw/shop nw/tourism nw/leisure nw/historic \
   nw/natural=peak,volcano,ridge,arete,saddle,glacier,water nw/railway nw/aeroway \
+  r/natural=water,glacier r/place=island,islet \
   nw/addr:housenumber \
   -o filtered.osm.pbf
 
@@ -100,15 +107,20 @@ milliseconds instead of scoring millions of rows. The server detects the
 index generation at startup, so v1 files keep working — broad queries there
 are guarded (degraded to exact-token matching, or 422 when still too broad).
 
-An existing v1 index can pick up the **spatial fast paths** (typed
-`/reverse`, filtered `/nearby`) without a rebuild — adds ~11GB, takes
-minutes, and the server uses the indexes automatically on next start:
+An existing index can pick up the **spatial fast paths** (typed `/reverse`,
+filtered `/nearby`) without a rebuild — `./upgrade-index.sh geocoder.sqlite`,
+or by hand; it takes minutes, and the server uses the indexes automatically on
+next start:
 
 ```bash
 sqlite3 geocoder.sqlite \
   "CREATE INDEX IF NOT EXISTS features_type_loc ON features(type, lat, lon, importance);
-   CREATE INDEX IF NOT EXISTS features_prominent ON features(lat, lon, importance) WHERE importance >= 0.3;"
+   CREATE INDEX IF NOT EXISTS features_notable ON features(lat, lon, importance) WHERE importance > 0.2;"
 ```
+
+`features_notable` is what keeps `/nearby` fast below the default floor
+(`min_importance` between 0.2 and 0.3); files built before it carry
+`features_prominent` (`importance >= 0.3`), which the server still uses.
 
 The osmium filter list is tunable — widen the `nw/...` tags to index more POI
 categories, or drop `w/highway` to shed street-level rows if the index trends
@@ -137,7 +149,10 @@ Flux rolls out. Pushes to `main` only build `:latest` and deploy nothing.
 The pod restarts on every release (`Recreate`); the first queries afterwards
 run against a cold page cache and can take seconds.
 
-**Index upload** (once, and for each new index). The index is not in the
+**Index upload** (once, and for each new index). Release the binary that
+built an index before uploading it: an index is served correctly by its own
+or a newer binary, but an older binary does not know newer fast-path indexes
+(v0.6.0 on a `features_notable` file runs default `/nearby` ~150x slower). The index is not in the
 image; it lives on the `geocoder-data` volume claim. Until
 `/data/geocoder.sqlite` exists the `geocoder` container crash-loops —
 expected. The image is `FROM scratch` (no shell), so the copy goes through

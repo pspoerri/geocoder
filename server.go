@@ -54,6 +54,7 @@ func serve(args []string) {
 	if countryNames, err = LoadCountryNames(db); err != nil {
 		log.Printf("country names unavailable (%v); labels keep ISO codes", err)
 	}
+	countryByName = indexCountryNames(countryNames)
 
 	http.HandleFunc("/", indexHandler)
 	http.HandleFunc("/timezone", timezoneHandler)

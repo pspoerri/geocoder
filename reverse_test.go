@@ -203,6 +203,8 @@ func TestBtreeFastPathsMatchRtree(t *testing.T) {
 		{Name: "Uetliberg", Type: "poi", Lat: 47.3495, Lon: 8.4923, Importance: 0.45},
 		{Name: "Adliswil", Type: "town", Lat: 47.3119, Lon: 8.5247, Importance: 0.55},
 		{Name: "Some Street", Type: "street", Lat: 47.3770, Lon: 8.5420, Importance: 0.15},
+		{Name: "Leimbach", Type: "neighbourhood", Lat: 47.33, Lon: 8.51, Importance: 0.24},
+		{Name: "Kiosk", Type: "poi", Lat: 47.378, Lon: 8.54, Importance: 0.2},
 		{Name: "Far City", Type: "city", Lat: 40.0, Lon: -3.0, Importance: 0.9},
 	})
 	slow := &Index{DB: db} // flags off → rtree paths
@@ -210,7 +212,7 @@ func TestBtreeFastPathsMatchRtree(t *testing.T) {
 		t.Fatal(err)
 	}
 	fast := NewIndex(db)
-	if !fast.typeIdx || !fast.promIdx {
+	if !fast.typeIdx || !fast.notable {
 		t.Fatalf("NewIndex did not detect the attribute indexes: %+v", fast)
 	}
 
@@ -233,7 +235,9 @@ func TestBtreeFastPathsMatchRtree(t *testing.T) {
 		minImp float64
 		types  []string
 	}{
-		{0.3, nil},              // prominent partial index
+		{0.3, nil},              // notable partial index, default floor
+		{0.25, nil},             // below the default floor, still on the partial index
+		{0.2, nil},              // at the index's exclusive bound → rtree on both
 		{0.5, nil},              // floor above the partial index cutoff
 		{0.0, []string{"city"}}, // type index
 		{0.3, []string{"city", "town", "poi"}},
@@ -254,6 +258,38 @@ func TestBtreeFastPathsMatchRtree(t *testing.T) {
 			if a[i].Name != b[i].Name || a[i].DistanceM != b[i].DistanceM {
 				t.Fatalf("nearby floor=%v types=%v row %d: rtree=%+v btree=%+v", c.minImp, c.types, i, a[i], b[i])
 			}
+		}
+	}
+}
+
+// Index files built before features_notable carry features_prominent
+// (importance >= 0.3) instead; /nearby must keep its fast path on those at the
+// default floor and fall back to the rtree — same rows — below it.
+func TestNearbyOnOlderProminentIndex(t *testing.T) {
+	db := indexOf(t, []Feature{
+		{Name: "Zürich", Type: "city", Lat: 47.3769, Lon: 8.5417, Importance: 0.95},
+		{Name: "Adliswil", Type: "town", Lat: 47.3119, Lon: 8.5247, Importance: 0.55},
+		{Name: "Leimbach", Type: "neighbourhood", Lat: 47.33, Lon: 8.51, Importance: 0.24},
+	})
+	slow := &Index{DB: db}
+	if _, err := db.Exec(`CREATE INDEX features_prominent ON features(lat, lon, importance) WHERE importance >= 0.3`); err != nil {
+		t.Fatal(err)
+	}
+	old := NewIndex(db)
+	if !old.promIdx || old.notable {
+		t.Fatalf("probe = %+v, want promIdx only", old)
+	}
+	for floor, want := range map[float64]int{0.3: 2, 0.25: 2, 0.21: 3} {
+		a, err := Nearby(context.Background(), slow, 47.3769, 8.5417, 10, floor, nil, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		b, err := Nearby(context.Background(), old, 47.3769, 8.5417, 10, floor, nil, 10)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(a) != want || len(b) != want {
+			t.Fatalf("floor %v: rtree %d rows, prominent-index file %d rows, want %d", floor, len(a), len(b), want)
 		}
 	}
 }

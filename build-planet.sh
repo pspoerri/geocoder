@@ -49,6 +49,7 @@ else
 		w/highway=motorway,trunk,primary,secondary,tertiary,residential,unclassified,living_street,pedestrian,road \
 		nw/amenity nw/shop nw/tourism nw/leisure nw/historic nw/office nw/railway nw/aeroway \
 		nw/natural=peak,water,volcano,glacier,saddle,ridge,arete \
+		r/natural=water,glacier r/place=island,islet \
 		nw/mountain_pass=yes nw/waterway=waterfall \
 		nw/addr:housenumber
 	mv "$FILTERED.part" "$FILTERED"
@@ -67,18 +68,24 @@ else
 	log "located done ($(du -h "$LOCATED" | cut -f1))"
 fi
 
-# --- Stage 3b: prominence table (Wikidata importance, ~400MB, resumable) ---
-# Optional: if the download fails the build still runs with flat heuristics.
+# --- Stage 3b: prominence table (Wikidata importance, ~320MB, resumable) ---
+# A build without it ranks by flat per-type heuristics (the real Eiffel Tower
+# ties its replicas), which is not worth a day of planet build: fail instead,
+# unless ALLOW_NO_IMPORTANCE=1 says that is what you want.
 if [ -f "$IMPORTANCE" ]; then
 	log "importance present, skipping"
 else
 	log "downloading Wikidata importance from $IMPORTANCE_URL ..."
-	if curl -L --fail --retry 5 --retry-delay 10 -C - -o "$IMPORTANCE.part" "$IMPORTANCE_URL"; then
+	# -A: nominatim.org answers curl's default User-Agent with 403.
+	if curl -L --fail --retry 5 --retry-delay 10 -C - -A geocoder-build -o "$IMPORTANCE.part" "$IMPORTANCE_URL"; then
 		mv "$IMPORTANCE.part" "$IMPORTANCE"
 		log "importance done ($(du -h "$IMPORTANCE" | cut -f1))"
-	else
+	elif [ "${ALLOW_NO_IMPORTANCE:-}" = 1 ]; then
 		log "importance download failed -- building without prominence ranking"
 		rm -f "$IMPORTANCE.part"
+	else
+		log "importance download failed. Re-run to retry, or set ALLOW_NO_IMPORTANCE=1 to build without it."
+		exit 1
 	fi
 fi
 
