@@ -1,4 +1,4 @@
-# geocoder
+# Simple Geocoder
 
 Forward geocoding (`/search`) + timezone (`/timezone`) over a compact
 SQLite/FTS5 index built from OpenStreetMap. One static Go binary, three Go
