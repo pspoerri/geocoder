@@ -8,7 +8,7 @@
 # No rebuild, no schema change; the server detects the indexes at next start.
 # Idempotent — safe to re-run; an interrupted run leaves the index unchanged.
 #
-# Usage: ./upgrade-index.sh [/path/to/geocoder.sqlite]   (default: ./geocoder.sqlite)
+# Usage: ./scripts/upgrade-index.sh [/path/to/geocoder.sqlite]   (default: ./geocoder.sqlite)
 # Needs: sqlite3, and ~25% of the index size in free disk (~11GB for a planet
 # index). Run it on the host next to the file, not inside the container (the
 # compose mount is read-only). Takes minutes on a planet index.

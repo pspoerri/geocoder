@@ -6,7 +6,7 @@
 # and for every other row it is exactly "stored importance - 0.1" — so this
 # script reproduces the next rebuild's importances without rebuilding.
 #
-# Usage: ./adjust-importance.sh [geocoder.sqlite] [wikimedia-importance.csv.gz]
+# Usage: ./scripts/adjust-importance.sh [geocoder.sqlite] [wikimedia-importance.csv.gz]
 # Needs: sqlite3, gzip, the Nominatim importance file the index was built with
 # (https://nominatim.org/data/wikimedia-importance.csv.gz), and ~25% of the
 # index size in free disk for the journal. Run on the host, not in the

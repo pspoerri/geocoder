@@ -2,7 +2,7 @@
 # Resumable planet -> geocoder index pipeline.
 # Re-run any time: finished stages are skipped, a partial download resumes.
 set -euo pipefail
-cd "$(dirname "$0")"
+cd "$(dirname "$0")/.."
 
 DATA="${DATA:-./data}"
 mkdir -p "$DATA"
@@ -91,7 +91,7 @@ fi
 
 # --- Stage 4: build the SQLite/FTS5 index ---
 log "building index -> $INDEX"
-go build -o geocoder .
+go build -o geocoder ./src
 IMP_FLAG=()
 [ -f "$IMPORTANCE" ] && IMP_FLAG=(-importance "$IMPORTANCE")
 # ${IMP_FLAG[@]+...} guard: bash 3.2 (macOS default) treats an empty array as

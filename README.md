@@ -92,12 +92,12 @@ curl -L -o wikimedia-importance.csv.gz \
   https://nominatim.org/data/wikimedia-importance.csv.gz
 
 # 4. Build the SQLite index.
-go build -o geocoder .
+go build -o geocoder ./src
 ./geocoder build -in located.osm.pbf -out geocoder.sqlite \
   -importance wikimedia-importance.csv.gz   # omit to use flat heuristics
 ```
 
-`build-planet.sh` does steps 1–4 (download included) resumably for the whole
+`scripts/build-planet.sh` does steps 1–4 (download included) resumably for the whole
 planet.
 
 New builds produce a **v2 index**: features are stored in importance order
@@ -108,7 +108,7 @@ index generation at startup, so v1 files keep working — broad queries there
 are guarded (degraded to exact-token matching, or 422 when still too broad).
 
 An existing index can pick up the **spatial fast paths** (typed `/reverse`,
-filtered `/nearby`) without a rebuild — `./upgrade-index.sh geocoder.sqlite`,
+filtered `/nearby`) without a rebuild — `./scripts/upgrade-index.sh geocoder.sqlite`,
 or by hand; it takes minutes, and the server uses the indexes automatically on
 next start:
 
