@@ -1,43 +1,62 @@
-# From hetzner-setup docs/app-image-workflow.yml (+ `file: Containerfile`, :latest on main).
-# Builds the image on every push to main and on release tags (v1.2.3), and
-# pushes it to GHCR as ghcr.io/<owner>/<repo>:latest (+ :1.2.3 on tags).
-# Needs no extra secrets.
+# Template for app repos: copy to .github/workflows/image.yml.
+# Every push to main builds ghcr.io/<owner>/<repo>:latest (and :sha-<commit>) but
+# deploys nothing. Pushing a tag v* (or publishing a GitHub release, which creates
+# one) builds ghcr.io/<owner>/<repo>:<tag> and commits that tag to
+# deploy/k8s/kustomization.yaml on main, so Flux rolls it out. Needs no extra secrets.
 name: image
 
 on:
   push:
     branches: [main]
-    tags: ["v*.*.*"]
+    tags: ['v*']
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write   # the deploy step commits the released image tag
   packages: write
+
+env:
+  APP: geocoder   # image name in kustomization.yaml
+  DEPLOY_DIR: deploy/k8s
 
 jobs:
   build:
     runs-on: ubuntu-24.04
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
 
-      - uses: docker/login-action@v4
+      - uses: docker/login-action@v3
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - id: meta
-        uses: docker/metadata-action@v6
+        uses: docker/metadata-action@v5
         with:
           images: ghcr.io/${{ github.repository }}
           tags: |
-            type=semver,pattern={{version}}
-            type=sha
-            type=raw,value=latest
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,enable={{is_default_branch}}
+            type=ref,event=tag
 
-      - uses: docker/build-push-action@v7
+      - uses: docker/build-push-action@v6
         with:
           file: Containerfile
           push: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
+
+      # Pushes made with GITHUB_TOKEN do not trigger workflows, so this cannot loop.
+      - name: Deploy this release
+        if: github.ref_type == 'tag'
+        run: |
+          git fetch --depth=1 origin main
+          git checkout -B main FETCH_HEAD
+          cd "$DEPLOY_DIR"
+          kustomize edit set image "$APP=ghcr.io/$GITHUB_REPOSITORY:$GITHUB_REF_NAME"
+          git diff --quiet && exit 0   # this release is already deployed
+          git config user.name github-actions
+          git config user.email github-actions@github.com
+          git commit -am "Deploy $GITHUB_REF_NAME"
+          git push origin main
