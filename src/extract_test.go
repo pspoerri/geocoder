@@ -37,6 +37,8 @@ func TestClassify(t *testing.T) {
 		{map[string]string{"natural": "valley"}, "valley"},
 		{map[string]string{"natural": "mountain_range"}, "range"},
 		{map[string]string{"boundary": "national_park", "tourism": "attraction"}, "park"},
+		{map[string]string{"boundary": "protected_area", "leisure": "nature_reserve"}, "park"},
+		{map[string]string{"boundary": "protected_area", "tourism": "hotel"}, "poi"},
 		{map[string]string{"natural": "tree"}, ""},
 		{map[string]string{"barrier": "gate"}, ""},
 	}

@@ -59,8 +59,16 @@ func classify(tags map[string]string) string {
 		return "range" // the Alps; "ridge" stays the single chain
 	}
 	switch tags["boundary"] {
-	case "national_park", "protected_area":
+	case "national_park":
 		return "park" // before the POI keys: many also carry tourism=*
+	case "protected_area":
+		// Heritage listings put this tag on hotels, churches and ruins
+		// (Old Faithful Inn, Petra); those stay POIs. Reserves carry at
+		// most leisure=nature_reserve|park or tourism=attraction.
+		if tags["historic"]+tags["amenity"]+tags["shop"]+tags["office"] == "" &&
+			(tags["tourism"] == "" || tags["tourism"] == "attraction") {
+			return "park"
+		}
 	}
 	if tags["mountain_pass"] == "yes" {
 		return "pass" // Furka, Gotthard
@@ -695,7 +703,10 @@ func extract(path string, emit func(Feature)) error {
 		if city != "" {
 			loc = city
 		}
-		emit(Feature{Name: k.code, Type: "postcode", Lat: lat, Lon: lon, Importance: 0.15, Locality: loc})
+		emit(Feature{Name: k.code, Type: "postcode", Lat: lat, Lon: lon, Locality: loc,
+			// More addresses first, so a bare "8001" leads with Zürich's
+			// rather than a one-address namesake; capped below "street".
+			Importance: 0.15 + math.Min(0.029, math.Log10(float64(s.n))/200)})
 	}
 	log.Printf("postcodes: %d; relations not indexed: %v", len(pcs), skipped)
 	return nil
