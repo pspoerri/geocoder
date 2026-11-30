@@ -293,3 +293,33 @@ func TestNearbyOnOlderProminentIndex(t *testing.T) {
 		}
 	}
 }
+
+// An area row sits on an arbitrary point (a district on its seat): untyped
+// reverse must still answer with the town, typed reverse can ask for the area.
+func TestReverseSkipsAreaTypes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "area.sqlite")
+	raw, err := OpenIndex(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if err := CreateSchema(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := InsertFeatures(raw, []Feature{
+		{Name: "Bezirk Horgen", Type: "county", Lat: 47.26, Lon: 8.6, Importance: 0.9},
+		{Name: "Horgen", Type: "town", Lat: 47.2601, Lon: 8.6, Importance: 0.6},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := PopulateRtree(raw); err != nil {
+		t.Fatal(err)
+	}
+	db := NewIndex(raw)
+	if f, err := Reverse(context.Background(), db, 47.26, 8.6, nil); err != nil || f == nil || f.Name != "Horgen" {
+		t.Fatalf("untyped reverse = %+v, %v; want Horgen", f, err)
+	}
+	if f, err := Reverse(context.Background(), db, 47.26, 8.6, []string{"county"}); err != nil || f == nil || f.Name != "Bezirk Horgen" {
+		t.Fatalf("typed reverse = %+v, %v; want Bezirk Horgen", f, err)
+	}
+}

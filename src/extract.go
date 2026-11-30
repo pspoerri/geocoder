@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"log"
 	"math"
 	"os"
 	"regexp"
@@ -21,6 +22,10 @@ func classify(tags map[string]string) string {
 		return tags["place"]
 	case "island", "islet":
 		return "island"
+	case "sea", "ocean":
+		return "sea"
+	case "continent":
+		return "continent" // not "country": LoadCountryNames reads that type
 	case "square":
 		return "poi" // named, but neither settlement nor natural feature
 	}
@@ -44,6 +49,18 @@ func classify(tags map[string]string) string {
 		return "glacier"
 	case "water":
 		return "water" // named lakes, reservoirs
+	case "bay", "strait":
+		return "bay"
+	case "cape", "peninsula":
+		return "cape"
+	case "beach", "valley", "desert":
+		return tags["natural"]
+	case "mountain_range":
+		return "range" // the Alps; "ridge" stays the single chain
+	}
+	switch tags["boundary"] {
+	case "national_park", "protected_area":
+		return "park" // before the POI keys: many also carry tourism=*
 	}
 	if tags["mountain_pass"] == "yes" {
 		return "pass" // Furka, Gotthard
@@ -78,6 +95,12 @@ func importance(typ string, population int) float64 {
 		"glacier": 0.25, "neighbourhood": 0.24, "ridge": 0.22,
 		"waterfall": 0.22, "hamlet": 0.21,
 		"poi": 0.2, "street": 0.18,
+		// Areas indexed as one point. Kept at or below /nearby's default
+		// floor (0.3) unless Wikipedia lifts them: "around Horgen" should
+		// list towns, not the district, the canton and the postcode.
+		"continent": 0.5, "sea": 0.3, "river": 0.3, "range": 0.3, "desert": 0.3,
+		"county": 0.28, "municipality": 0.26, "park": 0.25,
+		"bay": 0.22, "cape": 0.22, "valley": 0.22, "beach": 0.21,
 	}
 	s := base[typ]
 	if population > 0 {
@@ -124,10 +147,22 @@ func localizedNames(tags map[string]string, primary string) (map[string]string, 
 // id come from.
 func namedFeature(tags map[string]string, typ string, lat, lon float64, id string) (Feature, bool) {
 	name := tags["name"]
+	if name == "" {
+		name = tags["name:en"] // the oceans carry only name:<lang> tags
+	}
 	if name == "" || typ == "" {
 		return Feature{}, false
 	}
 	names, alt := localizedNames(tags, name)
+	// Airport codes ("ZRH") ride in the names map so the exact-name probe,
+	// which compares against name and names only, puts the airport first.
+	if code := tags["iata"]; code != "" && tags["aeroway"] != "" {
+		if names == nil {
+			names = map[string]string{}
+		}
+		names["iata"] = code
+		alt = strings.TrimSpace(alt + " " + code)
+	}
 	return Feature{
 		Name: name, NameEn: names["en"], Names: names, Type: typ, Lat: lat, Lon: lon,
 		Importance: importance(typ, atoi(tags["population"])),
@@ -157,30 +192,58 @@ func wayFeature(w *osm.Way) (Feature, bool) {
 	return namedFeature(tags, classify(tags), lat, lon, osmID("w", int64(w.ID)))
 }
 
-// classifyRelation returns the feature type for a multipolygon relation, or ""
-// to skip. Only the natural areas that are too big to be a single way: the
-// lakes people actually search for (Zürichsee, Lac Léman, Bodensee), glaciers
-// and islands. Rivers are skipped — a river is dozens of same-named riverbank
-// polygons, none of which is "the Rhine".
-// ponytail: boundaries (type=boundary) stay out — the place nodes already
-// cover settlements and countries; other multipolygons (campuses, parks) are
-// the next thing to let in if POIs mapped that way are missed.
+// classifyRelation returns the feature type for a relation, or "" to skip.
+// Relations carry what is too big or too scattered for one way: lakes,
+// glaciers, islands, rivers (type=waterway: one row for the Rhine instead of
+// its hundreds of segments), administrative areas, national parks, and POIs
+// mapped as multipolygons (airports, campuses, stadiums).
 func classifyRelation(tags map[string]string) string {
-	if tags["type"] != "multipolygon" || tags["name"] == "" {
+	if tags["name"] == "" && tags["name:en"] == "" {
 		return ""
 	}
-	switch typ := classify(tags); typ {
-	case "glacier", "island":
-		return typ
-	case "water":
-		switch tags["water"] {
-		case "river", "stream", "canal", "ditch", "drain":
+	switch tags["type"] {
+	case "waterway":
+		if tags["waterway"] == "river" {
+			return "river"
+		}
+	case "boundary", "multipolygon":
+		if tags["boundary"] == "administrative" {
+			// Level 2 (countries) always has a place node; 9+ are wards and
+			// quarters, which the suburb/neighbourhood nodes cover.
+			switch lvl := atoi(tags["admin_level"]); {
+			case lvl == 3 || lvl == 4:
+				return "state"
+			case lvl == 5 || lvl == 6:
+				return "county"
+			case lvl == 7 || lvl == 8:
+				return "municipality"
+			}
 			return ""
 		}
-		return typ
+		// Everything else by its tags, whichever relation type the mapper
+		// chose: the Alps are type=boundary + natural=mountain_range, the
+		// North Sea type=boundary + place=sea.
+		switch typ := classify(tags); typ {
+		case "water":
+			// Riverbank polygons: dozens share the river's name, none is it.
+			switch tags["water"] {
+			case "river", "stream", "canal", "ditch", "drain":
+				return ""
+			}
+			return typ
+		case "street", "country", "state", "region", "province":
+			return "" // settlements and states come from their place nodes
+		default:
+			if isSettlement(typ) {
+				return ""
+			}
+			return typ
+		}
 	}
 	return ""
 }
+
+func isAdmin(typ string) bool { return typ == "state" || typ == "county" || typ == "municipality" }
 
 // waySum accumulates a way's node coordinates so several ways can be averaged
 // into one relation centroid, each node weighing the same.
@@ -201,6 +264,21 @@ func sumWay(w *osm.Way) (s waySum) {
 	return s
 }
 
+// relNode is a relation's label or admin_centre member node. name is set only
+// when the node is itself indexed as a feature.
+type relNode struct {
+	lat, lon float64
+	name     string
+	seen     bool
+}
+
+// relGeom holds what the main pass must remember for relations, which come
+// last in a PBF: their member ways' coordinates and their label nodes.
+type relGeom struct {
+	ways  map[osm.WayID]waySum
+	nodes map[osm.NodeID]relNode
+}
+
 // outerWays lists the member ways that outline a relation (islands in a lake
 // are "inner" and would only pull the centroid around).
 func outerWays(r *osm.Relation) []osm.WayID {
@@ -213,47 +291,145 @@ func outerWays(r *osm.Relation) []osm.WayID {
 	return ids
 }
 
-// relationFeature places a multipolygon at the mean of its outline nodes.
-// ponytail: a node mean, like centroid() — for a crescent (Lac Léman) the
-// point can land on the shore; a true polygon centroid is the upgrade.
-func relationFeature(r *osm.Relation, ways map[osm.WayID]waySum) (Feature, bool) {
+func isLabel(m osm.Member) bool {
+	return m.Type == osm.TypeNode && (m.Role == "label" || m.Role == "admin_centre")
+}
+
+// relationFeature places a relation at its label node, else its admin centre
+// (a district sits on its seat), else the mean of its outline nodes. why is ""
+// on success, otherwise the reason it was skipped, for the build log.
+// A relation is dropped as a duplicate when its place node is already
+// indexed: the label node (the North Sea, the canton of Zürich), and for
+// administrative areas also an admin centre of the same name or (via
+// sameName) a same-named place where it would land — the commune of Horgen
+// adds nothing to the town of Horgen, the district does. A state is never put
+// on its admin centre: "Bayern" on top of München would win reverse lookups
+// in the middle of the city.
+// ponytail: a node mean, like centroid() — for a crescent (Lac Léman) or a
+// long river the point can land off the feature; a true polygon centroid /
+// point-on-line is the upgrade. Relations made of sub-relations have no member
+// ways here and are skipped ("no geometry").
+func relationFeature(r *osm.Relation, g relGeom, sameName func(typ, name string, lat, lon float64) bool) (f Feature, why string) {
 	tags := r.TagMap()
 	typ := classifyRelation(tags)
 	if typ == "" {
-		return Feature{}, false
+		return f, "unclassified"
 	}
-	var s waySum
-	for _, id := range outerWays(r) {
-		w := ways[id]
-		s.lat, s.lon, s.n = s.lat+w.lat, s.lon+w.lon, s.n+w.n
+	var lat, lon float64
+	placed := false
+	for _, m := range r.Members {
+		n := g.nodes[osm.NodeID(m.Ref)]
+		if !isLabel(m) || !n.seen {
+			continue
+		}
+		if n.name != "" && (m.Role == "label" || isAdmin(typ) && foldKey(n.name) == foldKey(tags["name"])) {
+			return f, "duplicate"
+		}
+		if m.Role == "label" || !placed && typ != "state" {
+			lat, lon, placed = n.lat, n.lon, true
+		}
 	}
-	if s.n == 0 {
-		return Feature{}, false // members missing from the extract
+	if !placed {
+		var s waySum
+		for _, id := range outerWays(r) {
+			w := g.ways[id]
+			s.lat, s.lon, s.n = s.lat+w.lat, s.lon+w.lon, s.n+w.n
+		}
+		if s.n == 0 {
+			return f, "no geometry"
+		}
+		lat, lon = s.lat/float64(s.n), s.lon/float64(s.n)
 	}
-	return namedFeature(tags, typ, s.lat/float64(s.n), s.lon/float64(s.n), osmID("r", int64(r.ID)))
+	if isAdmin(typ) && sameName != nil && sameName(typ, tags["name"], lat, lon) {
+		return f, "duplicate"
+	}
+	f, ok := namedFeature(tags, typ, lat, lon, osmID("r", int64(r.ID)))
+	if !ok {
+		return f, "unclassified"
+	}
+	return f, ""
 }
 
-// relationWays pre-scans the file's relations (they come last in a PBF, after
-// the ways the main pass needs to have measured) and returns the member ways
-// whose coordinates the main pass must keep.
-func relationWays(path string) (map[osm.WayID]waySum, error) {
+// relationMembers pre-scans the file's relations (they come last in a PBF,
+// after the nodes and ways the main pass needs to have measured) and returns
+// the members whose coordinates the main pass must keep.
+func relationMembers(path string) (relGeom, error) {
+	g := relGeom{ways: map[osm.WayID]waySum{}, nodes: map[osm.NodeID]relNode{}}
 	f, err := os.Open(path)
 	if err != nil {
-		return nil, err
+		return g, err
 	}
 	defer f.Close()
 	scanner := osmpbf.New(context.Background(), f, runtime.GOMAXPROCS(-1))
 	defer scanner.Close()
 	scanner.SkipNodes, scanner.SkipWays = true, true
-	ways := map[osm.WayID]waySum{}
 	for scanner.Scan() {
-		if r, ok := scanner.Object().(*osm.Relation); ok && classifyRelation(r.TagMap()) != "" {
-			for _, id := range outerWays(r) {
-				ways[id] = waySum{}
+		r, ok := scanner.Object().(*osm.Relation)
+		if !ok || classifyRelation(r.TagMap()) == "" {
+			continue
+		}
+		for _, id := range outerWays(r) {
+			g.ways[id] = waySum{}
+		}
+		for _, m := range r.Members {
+			if isLabel(m) {
+				g.nodes[osm.NodeID(m.Ref)] = relNode{}
 			}
 		}
 	}
-	return ways, scanner.Err()
+	return g, scanner.Err()
+}
+
+// spansLocalities reports types too large for "nearest settlement" to mean
+// anything: "Rhein, Koblenz" or "Europe, Biržai" would be noise.
+func spansLocalities(typ string) bool {
+	switch typ {
+	case "river", "sea", "continent", "range", "desert", "park", "state", "county", "municipality":
+		return true
+	}
+	return false
+}
+
+// postcodes averages the address points sharing a postcode into one
+// searchable "postcode" row, so "SW1A 1AA" or "8001 zürich" lands on the area
+// even when no address row carries exactly that code.
+// ponytail: grouped by code + 1° cell, since codes repeat across countries and
+// the country is not known yet during extract; merged() rejoins an area that
+// straddles a degree line. Postcode boundary relations are the upgrade.
+type postcodeKey struct {
+	code string
+	x, y int16
+}
+
+type postcodes map[postcodeKey]waySum
+
+func (p postcodes) add(tags map[string]string, lat, lon float64) {
+	code := strings.ToUpper(strings.TrimSpace(tags["addr:postcode"]))
+	if code == "" || len(code) > 10 || strings.ContainsAny(code, ";,") {
+		return
+	}
+	k := postcodeKey{code, int16(math.Floor(lon)), int16(math.Floor(lat))}
+	s := p[k]
+	p[k] = waySum{s.lat + lat, s.lon + lon, s.n + 1}
+}
+
+// merged folds each cell into a same-code cell to its west/south (including
+// diagonals), so one postcode area cut by a degree line is one row again.
+// ponytail: one hop — an area spanning three cells in a row keeps two rows.
+func (p postcodes) merged() postcodes {
+	out := postcodes{}
+	for k, s := range p {
+		to := k
+		for _, d := range [][2]int16{{-1, 0}, {0, -1}, {-1, -1}, {-1, 1}} {
+			if n := (postcodeKey{k.code, k.x + d[0], k.y + d[1]}); p[n].n > 0 {
+				to = n
+				break
+			}
+		}
+		o := out[to]
+		out[to] = waySum{o.lat + s.lat, o.lon + s.lon, o.n + s.n}
+	}
+	return out
 }
 
 // addressFeature emits an explicit OSM address point (addr:housenumber +
@@ -386,6 +562,24 @@ func addCity(alt, city, loc string) string {
 	return alt + " " + city
 }
 
+// has reports whether a settlement with this name (folded) sits within three
+// cells of the point (~25-40 km): a commune's outline mean can be a valley
+// away from its village (Chamonix-Mont-Blanc).
+func (g *placeGrid) has(name string, lat, lon float64) bool {
+	cx, cy := int(math.Floor(lon/g.cell)), int(math.Floor(lat/g.cell))
+	want := foldKey(name)
+	for dx := -3; dx <= 3; dx++ {
+		for dy := -3; dy <= 3; dy++ {
+			for _, p := range g.m[[2]int{cx + dx, cy + dy}] {
+				if foldKey(p.name) == want {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
 func absi(x int) int {
 	if x < 0 {
 		return -x
@@ -394,7 +588,7 @@ func absi(x int) int {
 }
 
 func extract(path string, emit func(Feature)) error {
-	relWays, err := relationWays(path)
+	rel, err := relationMembers(path)
 	if err != nil {
 		return err
 	}
@@ -411,16 +605,36 @@ func extract(path string, emit func(Feature)) error {
 	// settlement grid is complete by the time we reach streets and can label
 	// each with its nearest town.
 	grid := newPlaceGrid(0.1)
+	// States already indexed from a place node, by folded name: their
+	// boundary relation is the same thing, wherever its outline mean falls.
+	states := map[string]bool{}
+	sameName := func(typ, name string, lat, lon float64) bool {
+		if typ == "state" {
+			return states[foldKey(name)]
+		}
+		return grid.has(name, lat, lon)
+	}
+	pcs := postcodes{}
+	skipped := map[string]int{} // "<type> <reason>" -> relations not indexed
 	for scanner.Scan() {
 		switch o := scanner.Object().(type) {
 		case *osm.Node:
 			tags := o.TagMap()
-			if feat, ok := nodeFeature(o); ok {
+			feat, ok := nodeFeature(o)
+			if ok {
 				if isSettlement(feat.Type) {
 					grid.add(feat.Name, feat.Lat, feat.Lon, isCity(feat.Type))
 				}
+				switch feat.Type {
+				case "country", "state", "region", "province":
+					states[foldKey(feat.Name)] = true
+				}
 				emit(feat)
 			}
+			if _, want := rel.nodes[o.ID]; want {
+				rel.nodes[o.ID] = relNode{lat: o.Lat, lon: o.Lon, name: feat.Name, seen: true}
+			}
+			pcs.add(tags, o.Lat, o.Lon)
 			// Node addresses keep addr:city only (the grid isn't complete yet
 			// while nodes are still streaming).
 			if a, ok := addressFeature(tags, o.Lat, o.Lon); ok {
@@ -428,22 +642,27 @@ func extract(path string, emit func(Feature)) error {
 				emit(a)
 			}
 		case *osm.Relation:
-			if feat, ok := relationFeature(o, relWays); ok {
-				if feat.Locality == "" {
-					loc, city := grid.nearest(feat.Lat, feat.Lon)
-					feat.Locality = loc
-					feat.Alt = addCity(feat.Alt, city, loc)
+			feat, why := relationFeature(o, rel, sameName)
+			if why != "" {
+				if typ := classifyRelation(o.TagMap()); typ != "" {
+					skipped[typ+" "+why]++
 				}
-				emit(feat)
+				continue
 			}
+			if feat.Locality == "" && !spansLocalities(feat.Type) {
+				loc, city := grid.nearest(feat.Lat, feat.Lon)
+				feat.Locality = loc
+				feat.Alt = addCity(feat.Alt, city, loc)
+			}
+			emit(feat)
 		case *osm.Way:
-			if _, ok := relWays[o.ID]; ok {
-				relWays[o.ID] = sumWay(o)
+			if _, ok := rel.ways[o.ID]; ok {
+				rel.ways[o.ID] = sumWay(o)
 			}
 			tags := o.TagMap()
 			lat, lon, hasGeom := centroid(o)
 			if feat, ok := wayFeature(o); ok {
-				if feat.Locality == "" {
+				if feat.Locality == "" && !spansLocalities(feat.Type) {
 					loc, city := grid.nearest(feat.Lat, feat.Lon)
 					feat.Locality = loc
 					feat.Alt = addCity(feat.Alt, city, loc)
@@ -451,6 +670,7 @@ func extract(path string, emit func(Feature)) error {
 				emit(feat)
 			}
 			if hasGeom {
+				pcs.add(tags, lat, lon)
 				if a, ok := addressFeature(tags, lat, lon); ok {
 					a.OSM = osmID("w", int64(o.ID))
 					if a.Locality == "" {
@@ -463,5 +683,20 @@ func extract(path string, emit func(Feature)) error {
 			}
 		}
 	}
-	return scanner.Err()
+	if err := scanner.Err(); err != nil {
+		return err
+	}
+	pcs = pcs.merged()
+	for k, s := range pcs {
+		lat, lon := s.lat/float64(s.n), s.lon/float64(s.n)
+		// A postcode is labelled with its town where there is one ("8810,
+		// Horgen"), not with the hamlet nearest to its centroid.
+		loc, city := grid.nearest(lat, lon)
+		if city != "" {
+			loc = city
+		}
+		emit(Feature{Name: k.code, Type: "postcode", Lat: lat, Lon: lon, Importance: 0.15, Locality: loc})
+	}
+	log.Printf("postcodes: %d; relations not indexed: %v", len(pcs), skipped)
+	return nil
 }

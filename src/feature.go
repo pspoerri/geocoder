@@ -37,6 +37,9 @@ var typeZoom = map[string]int{
 	"island": 12, "water": 12, "glacier": 12, "ridge": 12,
 	"peak": 13, "pass": 14, "waterfall": 15,
 	"street": 16, "poi": 16, "address": 17,
+	"continent": 3, "sea": 5, "desert": 6, "range": 7, "river": 8,
+	"county": 9, "park": 10, "bay": 10, "municipality": 11, "valley": 11,
+	"cape": 12, "postcode": 14, "beach": 15,
 }
 
 // setZoomBBox fills the zoom hint and a bbox sized to it (roughly one map tile

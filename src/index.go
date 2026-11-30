@@ -803,7 +803,7 @@ func Nearby(ctx context.Context, db *Index, lat, lon, radiusKm, minImportance fl
 		lonD = d / cosLat
 	}
 	dist := `((f.lat-?)*(f.lat-?) + (f.lon-?)*(f.lon-?)*?)`
-	// Over-fetch 2× for the name dedupe below. ponytail: the same name within
+	// Over-fetch 3× for the name dedupe and the admin-area filter below. ponytail: the same name within
 	// the radius is almost always the same physical thing twice in OSM (peak
 	// node + summit station: "Gornergrat"); keep the better-ranked one.
 	var rows *sql.Rows
@@ -840,8 +840,8 @@ func Nearby(ctx context.Context, db *Index, lat, lon, radiusKm, minImportance fl
 		}
 		args = append(args, lat-d, lat+d, lon-lonD, lon+lonD, minImportance,
 			lat, lat, lon, lon, k, d*d,
-			nearbyDistanceWeight, lat, lat, lon, lon, k, 2*limit,
-			nearbyDistanceWeight, lat, lat, lon, lon, k, 2*limit)
+			nearbyDistanceWeight, lat, lat, lon, lon, k, 3*limit,
+			nearbyDistanceWeight, lat, lat, lon, lon, k, 3*limit)
 		rows, err = db.QueryContext(ctx, `SELECT `+db.cols()+`
 FROM features f
 WHERE f.id IN (
@@ -862,7 +862,7 @@ LIMIT ?`, args...)
 				args = append(args, t)
 			}
 		}
-		args = append(args, nearbyDistanceWeight, lat, lat, lon, lon, k, 2*limit)
+		args = append(args, nearbyDistanceWeight, lat, lat, lon, lon, k, 3*limit)
 		rows, err = db.QueryContext(ctx, `SELECT `+db.cols()+`
 FROM features_rtree r JOIN features f ON f.id = r.id
 WHERE `+where+`
@@ -883,6 +883,14 @@ LIMIT ?`, args...)
 		if f.OSM != "" && slices.Contains(exclude, f.OSM) {
 			continue
 		}
+		// "Around Horgen" means places and landmarks, not the district the
+		// point lies in; ?type=county still lists them.
+		// ponytail: filtered after the fetch (type is not in the partial
+		// index), covered by the over-fetch; a page can come up short where
+		// most prominent rows are admin areas.
+		if len(types) == 0 && (f.Type == "county" || f.Type == "municipality") {
+			continue
+		}
 		if n := foldName(f.Name); seen[n] {
 			continue
 		} else {
@@ -895,6 +903,8 @@ LIMIT ?`, args...)
 	}
 	return out, rows.Err()
 }
+
+const areaTypesSQL = `'river','sea','bay','continent','range','desert','valley','park','county','municipality','postcode'`
 
 func nearestWithin(ctx context.Context, db *Index, lat, lon, d float64, types []string) (*Feature, error) {
 	// Longitude degrees shrink toward the poles; scale them by cos(lat) so the
@@ -924,6 +934,12 @@ SELECT `+db.cols()+` FROM features f WHERE f.id = (
 	} else {
 		where := `r.minLat >= ? AND r.maxLat <= ? AND r.minLon >= ? AND r.maxLon <= ?`
 		args := []any{lat - d, lat + d, lon - d, lon + d}
+		if len(types) == 0 {
+			// Areas indexed as one arbitrary point (a river's node mean, a
+			// district on its seat, a postcode centroid) are not "what is
+			// here"; ask for them with ?type=.
+			where += ` AND f.type NOT IN (` + areaTypesSQL + `)`
+		}
 		if len(types) > 0 {
 			where += ` AND f.type IN (?` + strings.Repeat(`,?`, len(types)-1) + `)`
 			for _, t := range types {

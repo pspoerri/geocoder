@@ -40,8 +40,13 @@ candidates to a comma-separated list of feature types — e.g.
 (Obermeilen), not the nearest bench. The same comma list works on `/search`
 and `/nearby`. Types: `country state region province city town village hamlet
 suburb neighbourhood locality island peak pass ridge glacier water waterfall
-street poi address` — natural features carry their own types on indexes built
-after Aug 2026; older files serve them as `poi`. On `/search`,
+street poi address`, and from index v3 also `continent sea bay river range
+valley desert cape beach park county municipality postcode`. The v3 types
+are areas indexed as one point (a river sits at the mean of its course, a
+district on its seat, a postcode at the mean of its addresses), so untyped
+`/reverse` never answers with one, and untyped `/nearby` leaves out `county`
+and `municipality`; name them in `type=` to get them. An airport's IATA code
+is searchable (`q=ZRH`) and returned as `names.iata`. On `/search`,
 `center=lon,lat` proximity-biases the ranking toward a point and
 `bbox=minLon,minLat,maxLon,maxLat` restricts results to a box (both GeoJSON
 lon,lat order). An exact (diacritic-folded) name match is always surfaced over
@@ -76,11 +81,14 @@ Requires [osmium-tool](https://osmcode.org/osmium-tool/) at **build time**
 
 ```bash
 # 1. Prefilter the planet to named places, POIs, named streets, and addresses.
+# (scripts/build-planet.sh has the exact list.)
 osmium tags-filter planet.osm.pbf \
-  n/place w/highway nw/name \
-  nw/amenity nw/shop nw/tourism nw/leisure nw/historic \
-  nw/natural=peak,volcano,ridge,arete,saddle,glacier,water nw/railway nw/aeroway \
-  r/natural=water,glacier r/place=island,islet \
+  nwr/place w/highway=residential,... \
+  nwr/amenity nwr/shop nwr/tourism nwr/leisure nwr/historic nwr/office nwr/railway nwr/aeroway \
+  nw/natural=peak,volcano,ridge,arete,saddle,glacier,water \
+  nwr/natural=bay,strait,cape,beach,valley,mountain_range,peninsula,desert \
+  r/natural=water,glacier r/waterway=river \
+  r/boundary=administrative,national_park,protected_area \
   nw/addr:housenumber \
   -o filtered.osm.pbf
 

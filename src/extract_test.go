@@ -29,7 +29,14 @@ func TestClassify(t *testing.T) {
 		{map[string]string{"waterway": "river"}, ""}, // linear water skipped
 		{map[string]string{"place": "island"}, "island"},
 		{map[string]string{"place": "square"}, "poi"},
-		{map[string]string{"place": "sea"}, ""}, // oceans/seas not indexed
+		{map[string]string{"place": "sea"}, "sea"},
+		{map[string]string{"place": "ocean"}, "sea"},
+		{map[string]string{"place": "continent"}, "continent"},
+		{map[string]string{"natural": "strait"}, "bay"},
+		{map[string]string{"natural": "peninsula"}, "cape"},
+		{map[string]string{"natural": "valley"}, "valley"},
+		{map[string]string{"natural": "mountain_range"}, "range"},
+		{map[string]string{"boundary": "national_park", "tourism": "attraction"}, "park"},
 		{map[string]string{"natural": "tree"}, ""},
 		{map[string]string{"barrier": "gate"}, ""},
 	}
@@ -133,39 +140,93 @@ func TestWayFeatureCentroid(t *testing.T) {
 // Big lakes are multipolygon relations: the feature sits at the mean of the
 // outer ways' nodes; inner rings, rivers and non-multipolygons are ignored.
 func TestRelationFeature(t *testing.T) {
-	ways := map[osm.WayID]waySum{
-		1: {lat: 47.2 + 47.3, lon: 8.6 + 8.7, n: 2},
-		2: {lat: 47.4, lon: 8.5, n: 1},
-		3: {lat: 10, lon: 10, n: 1}, // inner: an island in the lake
+	g := relGeom{
+		ways: map[osm.WayID]waySum{
+			1: {lat: 47.2 + 47.3, lon: 8.6 + 8.7, n: 2},
+			2: {lat: 47.4, lon: 8.5, n: 1},
+			3: {lat: 10, lon: 10, n: 1}, // inner: an island in the lake
+		},
+		nodes: map[osm.NodeID]relNode{
+			7: {lat: 47.26, lon: 8.6, name: "Horgen", seen: true}, // indexed town
+			8: {lat: 47.0, lon: 8.0, seen: true},                  // unindexed label
+		},
 	}
 	members := osm.Members{
 		{Type: osm.TypeWay, Ref: 1, Role: "outer"},
 		{Type: osm.TypeWay, Ref: 2, Role: ""},
 		{Type: osm.TypeWay, Ref: 3, Role: "inner"},
-		{Type: osm.TypeNode, Ref: 1, Role: "label"},
 	}
-	lake := &osm.Relation{ID: 332617, Members: members, Tags: osm.Tags{
-		{Key: "type", Value: "multipolygon"}, {Key: "natural", Value: "water"},
-		{Key: "name", Value: "Zürichsee"}, {Key: "name:en", Value: "Lake Zurich"}, {Key: "wikidata", Value: "Q14407"},
-	}}
-	f, ok := relationFeature(lake, ways)
-	if !ok || f.Type != "water" || f.OSM != "r332617" || f.Names["en"] != "Lake Zurich" || f.Wikidata != "Q14407" {
-		t.Fatalf("lake = %+v ok=%v", f, ok)
+	rel := func(members osm.Members, kv ...string) *osm.Relation {
+		r := &osm.Relation{ID: 332617, Members: members}
+		for i := 0; i < len(kv); i += 2 {
+			r.Tags = append(r.Tags, osm.Tag{Key: kv[i], Value: kv[i+1]})
+		}
+		return r
+	}
+	lake := rel(members, "type", "multipolygon", "natural", "water", "name", "Zürichsee", "name:en", "Lake Zurich", "wikidata", "Q14407")
+	f, why := relationFeature(lake, g, nil)
+	if why != "" || f.Type != "water" || f.OSM != "r332617" || f.Names["en"] != "Lake Zurich" || f.Wikidata != "Q14407" {
+		t.Fatalf("lake = %+v why=%q", f, why)
 	}
 	if math.Abs(f.Lat-47.3) > 1e-9 || math.Abs(f.Lon-8.6) > 1e-9 {
 		t.Fatalf("lake centroid = %v,%v, want 47.3,8.6", f.Lat, f.Lon)
 	}
-	for name, tags := range map[string]osm.Tags{
-		"river":        {{Key: "type", Value: "multipolygon"}, {Key: "natural", Value: "water"}, {Key: "water", Value: "river"}, {Key: "name", Value: "Rhein"}},
-		"boundary":     {{Key: "type", Value: "boundary"}, {Key: "place", Value: "island"}, {Key: "name", Value: "X"}},
-		"unnamed":      {{Key: "type", Value: "multipolygon"}, {Key: "natural", Value: "water"}},
-		"campus (poi)": {{Key: "type", Value: "multipolygon"}, {Key: "amenity", Value: "university"}, {Key: "name", Value: "ETH"}},
+
+	admin := append(osm.Members{{Type: osm.TypeNode, Ref: 7, Role: "admin_centre"}}, members...)
+	for name, tc := range map[string]struct {
+		r    *osm.Relation
+		typ  string // "" = skipped
+		lat  float64
+		near bool // a same-named settlement sits next to the placement
+	}{
+		"river":                 {r: rel(members, "type", "waterway", "waterway", "river", "name", "Rhein"), typ: "river", lat: 47.3},
+		"campus":                {r: rel(members, "type", "multipolygon", "amenity", "university", "name", "ETH"), typ: "poi", lat: 47.3},
+		"airport code":          {r: rel(members, "type", "multipolygon", "aeroway", "aerodrome", "name", "Flughafen Zürich", "iata", "ZRH"), typ: "poi", lat: 47.3},
+		"national park":         {r: rel(members, "type", "boundary", "boundary", "national_park", "name", "Parc Naziunal"), typ: "park", lat: 47.3},
+		"district":              {r: rel(admin, "type", "boundary", "boundary", "administrative", "admin_level", "6", "name", "Bezirk Horgen"), typ: "county", lat: 47.26},
+		"commune = town":        {r: rel(admin, "type", "boundary", "boundary", "administrative", "admin_level", "8", "name", "Horgen")},
+		"commune by grid":       {r: rel(members, "type", "boundary", "boundary", "administrative", "admin_level", "8", "name", "Horgen"), near: true},
+		"labelled state":        {r: rel(osm.Members{{Type: osm.TypeNode, Ref: 7, Role: "label"}}, "type", "boundary", "boundary", "administrative", "admin_level", "4", "name", "Zürich")},
+		"unindexed label":       {r: rel(osm.Members{{Type: osm.TypeNode, Ref: 8, Role: "label"}}, "type", "boundary", "boundary", "administrative", "admin_level", "6", "name", "Orange County"), typ: "county", lat: 47.0},
+		"state off its capital": {r: rel(admin, "type", "boundary", "boundary", "administrative", "admin_level", "4", "name", "Bayern"), typ: "state", lat: 47.3},
+		"range as boundary":     {r: rel(members, "type", "boundary", "boundary", "region", "natural", "mountain_range", "name", "Alps"), typ: "range", lat: 47.3},
+		"sea with label node":   {r: rel(osm.Members{{Type: osm.TypeNode, Ref: 7, Role: "label"}}, "type", "boundary", "boundary", "place", "place", "sea", "name", "North Sea")},
+		"name:en only":          {r: rel(members, "type", "multipolygon", "natural", "bay", "name:en", "Hudson Bay"), typ: "bay", lat: 47.3},
+		"country":               {r: rel(members, "type", "boundary", "boundary", "administrative", "admin_level", "2", "name", "Schweiz")},
+		"riverbank":             {r: rel(members, "type", "multipolygon", "natural", "water", "water", "river", "name", "Rhein")},
+		"city polygon":          {r: rel(members, "type", "multipolygon", "place", "city", "name", "X")},
+		"unnamed":               {r: rel(members, "type", "multipolygon", "natural", "water")},
+		"no geometry":           {r: rel(osm.Members{{Type: osm.TypeRelation, Ref: 9}}, "type", "waterway", "waterway", "river", "name", "Nile")},
 	} {
-		if f, ok := relationFeature(&osm.Relation{ID: 1, Members: members, Tags: tags}, ways); ok {
-			t.Errorf("%s relation should be skipped, got %+v", name, f)
+		f, why := relationFeature(tc.r, g, func(string, string, float64, float64) bool { return tc.near })
+		if (why == "") != (tc.typ != "") || f.Type != tc.typ || (tc.typ != "" && math.Abs(f.Lat-tc.lat) > 1e-9) {
+			t.Errorf("%s: got type %q lat %v why %q, want type %q lat %v", name, f.Type, f.Lat, why, tc.typ, tc.lat)
+		}
+		if name == "airport code" && (f.Names["iata"] != "ZRH" || f.Alt != "ZRH") {
+			t.Errorf("airport code not searchable: names=%v alt=%q", f.Names, f.Alt)
 		}
 	}
-	if _, ok := relationFeature(lake, map[osm.WayID]waySum{}); ok {
-		t.Error("relation with no located member ways should be skipped")
+}
+
+func TestPostcodesAndGridHas(t *testing.T) {
+	p := postcodes{}
+	p.add(map[string]string{"addr:postcode": " sw1a 1aa "}, 51.50, -0.14)
+	p.add(map[string]string{"addr:postcode": "SW1A 1AA"}, 51.52, -0.12)
+	p.add(map[string]string{"addr:postcode": "8001;8002"}, 47, 8)
+	p.add(map[string]string{}, 47, 8)
+	s := p[postcodeKey{"SW1A 1AA", -1, 51}]
+	if len(p) != 1 || s.n != 2 || math.Abs(s.lat/2-51.51) > 1e-9 {
+		t.Fatalf("postcodes = %+v", p)
+	}
+	p.add(map[string]string{"addr:postcode": "3920"}, 45.99, 7.7) // one area across lat 46
+	p.add(map[string]string{"addr:postcode": "3920"}, 46.03, 7.7)
+	p.add(map[string]string{"addr:postcode": "3920"}, 40, -70) // same code, another country
+	if m := p.merged(); len(p) != 4 || len(m) != 3 || m[postcodeKey{"3920", 7, 45}].n != 2 {
+		t.Fatalf("merged = %+v", m)
+	}
+	g := newPlaceGrid(0.1)
+	g.add("St. Gallen", 47.42, 9.37, true)
+	if !g.has("st gallen", 47.6, 9.6) || g.has("st gallen", 47.9, 9.37) || g.has("Gossau", 47.42, 9.37) {
+		t.Fatal("grid.has: want same folded name within three cells only")
 	}
 }

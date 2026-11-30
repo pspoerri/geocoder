@@ -45,11 +45,14 @@ if [ -f "$FILTERED" ]; then
 else
 	log "tags-filter -> $FILTERED"
 	osmium tags-filter -f pbf --overwrite -o "$FILTERED.part" "$PLANET" \
-		nw/place \
+		nwr/place \
 		w/highway=motorway,trunk,primary,secondary,tertiary,residential,unclassified,living_street,pedestrian,road \
-		nw/amenity nw/shop nw/tourism nw/leisure nw/historic nw/office nw/railway nw/aeroway \
+		nwr/amenity nwr/shop nwr/tourism nwr/leisure nwr/historic nwr/office nwr/railway nwr/aeroway \
 		nw/natural=peak,water,volcano,glacier,saddle,ridge,arete \
-		r/natural=water,glacier r/place=island,islet \
+		nwr/natural=bay,strait,cape,beach,valley,mountain_range,peninsula,desert \
+		r/natural=water,glacier \
+		r/waterway=river \
+		r/boundary=administrative,national_park,protected_area \
 		nw/mountain_pass=yes nw/waterway=waterfall \
 		nw/addr:housenumber
 	mv "$FILTERED.part" "$FILTERED"

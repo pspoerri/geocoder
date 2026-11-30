@@ -115,3 +115,31 @@ func TestNearbyExclude(t *testing.T) {
 		t.Fatalf("want only the Matterhorn (n1 excluded, osm ids round-tripped), got %v", res)
 	}
 }
+
+// Untyped /nearby lists places and landmarks, not the district the point is in.
+func TestNearbySkipsAdminAreas(t *testing.T) {
+	raw, err := OpenIndex(filepath.Join(t.TempDir(), "adm.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer raw.Close()
+	if err := CreateSchema(raw); err != nil {
+		t.Fatal(err)
+	}
+	if err := InsertFeatures(raw, []Feature{
+		{Name: "Bezirk Horgen", Type: "county", Lat: 47.26, Lon: 8.6, Importance: 0.9},
+		{Name: "Horgen", Type: "town", Lat: 47.26, Lon: 8.6, Importance: 0.6},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if err := PopulateRtree(raw); err != nil {
+		t.Fatal(err)
+	}
+	db := NewIndex(raw)
+	if res, err := Nearby(context.Background(), db, 47.26, 8.6, 10, 0.3, nil, 10); err != nil || len(res) != 1 || res[0].Name != "Horgen" {
+		t.Fatalf("untyped nearby = %+v, %v; want only Horgen", res, err)
+	}
+	if res, err := Nearby(context.Background(), db, 47.26, 8.6, 10, 0.3, []string{"county"}, 10); err != nil || len(res) != 1 || res[0].Name != "Bezirk Horgen" {
+		t.Fatalf("typed nearby = %+v, %v; want Bezirk Horgen", res, err)
+	}
+}
