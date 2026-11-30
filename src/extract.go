@@ -622,6 +622,10 @@ func extract(path string, emit func(Feature)) error {
 		}
 		return grid.has(name, lat, lon)
 	}
+	// Wikidata ids of indexed place nodes. A relation sharing one is the
+	// same entity under a longer name ("Daerah Khusus Ibukota Jakarta" for
+	// Jakarta); Search collapses rows by entity and the relation would win.
+	placeQIDs := map[string]bool{}
 	pcs := postcodes{}
 	skipped := map[string]int{} // "<type> <reason>" -> relations not indexed
 	for scanner.Scan() {
@@ -637,6 +641,9 @@ func extract(path string, emit func(Feature)) error {
 				case "country", "state", "region", "province":
 					states[foldKey(feat.Name)] = true
 				}
+				if feat.Wikidata != "" && (isSettlement(feat.Type) || states[foldKey(feat.Name)]) {
+					placeQIDs[feat.Wikidata] = true
+				}
 				emit(feat)
 			}
 			if _, want := rel.nodes[o.ID]; want {
@@ -651,6 +658,9 @@ func extract(path string, emit func(Feature)) error {
 			}
 		case *osm.Relation:
 			feat, why := relationFeature(o, rel, sameName)
+			if why == "" && placeQIDs[feat.Wikidata] {
+				why = "duplicate"
+			}
 			if why != "" {
 				if typ := classifyRelation(o.TagMap()); typ != "" {
 					skipped[typ+" "+why]++
