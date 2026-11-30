@@ -9,6 +9,12 @@ deps, no cgo.
 - `GET /nearby?lat=&lon=&radius=&min_importance=&type=&limit=&lang=&exclude=` → prominent features around a point `[{...,distance_m}]`
 - `GET /timezone?lat=&lon=` → `{timezone}`
 
+`/search` accepts up to 8 words / 200 bytes in `q` (400 beyond that) and
+`limit` up to 50 on `/search` and `/nearby` (default 10). An exact match on
+any of a feature's names counts — the local one or any `name:<lang>` — so
+`munich`, `München` and `muenchen` all lead with the Bavarian capital.
+Responses are gzip-compressed on request and cacheable for an hour.
+
 `?lang=xx` localizes: `name` becomes the `name:xx` value when OSM has one
 (native otherwise; the full `names` map and `name_en` always travel in the row
 so clients can pick their own), and `country_name` renders the ISO `country`
@@ -124,11 +130,12 @@ Flux applies `deploy/k8s` from `main` into the namespace `serve-geocoder`;
 the service is public at <https://geocoder.rsp.li>. Don't `kubectl apply` by
 hand — Flux reverts it.
 
-**Release:** push to `main` — the `image` workflow pushes
-`ghcr.io/pspoerri/geocoder:latest` (a `v1.2.3` tag also pushes `:1.2.3`). The
-cluster runs `:latest`, which does not roll out by itself; once the workflow
-is green:
-`kubectl -n serve-geocoder delete pod -l app=geocoder`.
+**Release:** push a tag `v*` (or publish a GitHub release, which creates
+one). The `image` workflow builds `ghcr.io/pspoerri/geocoder:<tag>` and
+commits `newTag: <tag>` to `deploy/k8s/kustomization.yaml` on `main`, which
+Flux rolls out. Pushes to `main` only build `:latest` and deploy nothing.
+The pod restarts on every release (`Recreate`); the first queries afterwards
+run against a cold page cache and can take seconds.
 
 **Index upload** (once, and for each new index). The index is not in the
 image; it lives on the `geocoder-data` volume claim. Until

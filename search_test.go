@@ -32,15 +32,19 @@ func indexOf(t *testing.T, feats []Feature) *sql.DB {
 }
 
 func TestFtsQuery(t *testing.T) {
-	if got := ftsQuery("zurich bahnhofstr"); got != `"zurich"* "bahnhofstr"*` {
+	if got := ftsQuery("zurich bahnhofstr"); got != `"zurich"* AND "bahnhofstr"*` {
 		t.Fatalf("ftsQuery = %q", got)
 	}
 	// House numbers match exactly (no trailing *), words still prefix-match.
-	if got := ftsQuery("bahnhofstrasse 12"); got != `"bahnhofstrasse"* "12"` {
+	if got := ftsQuery("bahnhofstrasse 12"); got != `"bahnhofstrasse"* AND "12"` {
 		t.Fatalf("ftsQuery numeric = %q", got)
 	}
 	if got := ftsQuery("   "); got != "" {
 		t.Fatalf("empty query should yield empty MATCH, got %q", got)
+	}
+	// Free-standing punctuation is dropped, not ANDed as an empty phrase.
+	if got := ftsQuery("marks & spencer / x"); got != `"marks"* AND "spencer"* AND "x"*` {
+		t.Fatalf("ftsQuery punctuation = %q", got)
 	}
 	// A double-quote in input must be escaped, not break the MATCH syntax.
 	if got := ftsQuery(`a"b`); got != `"a""b"*` {
@@ -407,5 +411,65 @@ func TestSearchTypeFilter(t *testing.T) {
 	}
 	if len(res) != 1 || res[0].Type != "peak" {
 		t.Fatalf("type=peak,water should return only the peak, got %v", res)
+	}
+}
+
+// Exact matches are recognised on any name:<lang>, through punctuation, and
+// through ASCII umlaut transliteration — the munich / st gallen / zuerich
+// cases, each of which used to lose to a lesser row that merely looked closer.
+func TestSearchExactAcrossNamesPunctuationUmlauts(t *testing.T) {
+	db := indexOf(t, []Feature{
+		{Name: "München", Type: "city", Importance: 1.15, Lat: 48.1, Lon: 11.6,
+			Names: map[string]string{"en": "Munich", "it": "Monaco di Baviera", "pl": "Monachium", "ru": "Мюнхен"},
+			Alt:   "Munich Monaco di Baviera Monachium Мюнхен Munique Mnichov Múnich Minga Münih"},
+		{Name: "Munich", Type: "village", Importance: 0.64, Lat: 48.7, Lon: -98.8},
+		{Name: "Monaco", Type: "country", Importance: 1.1, Lat: 43.7, Lon: 7.4},
+		{Name: "St. Gallenkappel", Type: "village", Importance: 1.2, Lat: 47.24, Lon: 9.0},
+		{Name: "St. Gallen", Type: "city", Importance: 1.1, Lat: 47.42, Lon: 9.37},
+		{Name: "Zürich", Type: "city", Importance: 1.13, Lat: 47.37, Lon: 8.54},
+		{Name: "Zürich HB", Type: "poi", Importance: 0.2, Lat: 47.378, Lon: 8.54},
+		{Name: "대한민국", Type: "country", Importance: 1.3, Lat: 36, Lon: 128, Alt: "Zuid-Korea South Korea"},
+		{Name: "Zuerichhorn Kiosk", Type: "poi", Importance: 0.2, Lat: 47.35, Lon: 8.55},
+	})
+	// Ordered index, as production builds are: exercises the capped paths.
+	if _, err := db.Exec(`PRAGMA user_version = 2`); err != nil {
+		t.Fatal(err)
+	}
+	for q, want := range map[string]string{
+		"munich":      "München",
+		"monaco":      "Monaco", // "Monaco di Baviera" is not an exact name
+		"st gallen":   "St. Gallen",
+		"zuerich":     "Zürich",
+		"zürich - hb": "Zürich HB", // a lone "-" must not empty the result
+		"zuerich hb":  "Zürich HB", // umlaut variant inside a multi-word query
+		"zü":          "Zürich",    // short prefix: own-name match beats a translation match
+		"muenchen":    "München",
+	} {
+		res, err := Search(context.Background(), NewIndex(db), SearchQuery{Text: q, Limit: 5})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(res) == 0 || res[0].Name != want {
+			t.Errorf("query %q: top = %+v, want %s first", q, res, want)
+		}
+	}
+}
+
+func TestClampLimitAndShortToken(t *testing.T) {
+	for in, want := range map[int]int{0: 10, -1: 10, 7: 7, 50: 50, 1000: 50} {
+		if got := clampLimit(in); got != want {
+			t.Errorf("clampLimit(%d) = %d, want %d", in, got, want)
+		}
+	}
+	for in, want := range map[string]string{"zuerich": "zurich", "Muenchen HB": "munchen hb",
+		"pennsylvania avenue": "pennsylvania avenue", "the hague": "the hague", "goethestrasse": "gothestrasse"} {
+		if got := unUmlaut(in); got != want {
+			t.Errorf("unUmlaut(%q) = %q, want %q", in, got, want)
+		}
+	}
+	for q, want := range map[string]bool{"a": true, "zürich b": true, "zü": true, "st. gallen": true, "par": false, "bahnhofstrasse 1": false} {
+		if got := hasShortToken(q); got != want {
+			t.Errorf("hasShortToken(%q) = %v, want %v", q, got, want)
+		}
 	}
 }

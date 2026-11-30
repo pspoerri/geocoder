@@ -12,6 +12,8 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
+	"unicode/utf8"
 
 	_ "modernc.org/sqlite"
 )
@@ -231,22 +233,73 @@ const importanceWeight = 5.0
 
 func ftsQuery(q string) string { return ftsQueryOpt(q, true) }
 
+// queryTokens splits a query into words, dropping free-standing punctuation
+// ("mont blanc / monte bianco", "marks & spencer"): such a token is an empty
+// FTS5 phrase, and ANDing an empty phrase matches nothing.
+func queryTokens(q string) []string {
+	return slices.DeleteFunc(strings.Fields(q), func(t string) bool {
+		return !strings.ContainsFunc(t, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
+	})
+}
+
 func ftsQueryOpt(q string, prefix bool) string {
 	var b strings.Builder
-	for i, tok := range strings.Fields(q) {
+	for i, tok := range queryTokens(q) {
 		if i > 0 {
-			b.WriteByte(' ')
+			// Explicit AND: FTS5's implicit AND is not accepted next to the
+			// parenthesised OR group below.
+			b.WriteString(" AND ")
 		}
-		b.WriteByte('"')
-		b.WriteString(strings.ReplaceAll(tok, `"`, `""`))
-		b.WriteByte('"')
 		// Prefix-match words (autocomplete-ish); match house numbers and
 		// postcodes exactly, so "1" doesn't also hit "18".
+		star := ""
 		if prefix && !isNumeric(tok) {
-			b.WriteByte('*')
+			star = "*"
+		}
+		quoted := func(t string) string { return `"` + strings.ReplaceAll(t, `"`, `""`) + `"` + star }
+		// "zuerich" also matches "Zürich": the tokenizer folds ü→u, not ü→ue.
+		if alt := unUmlaut(tok); alt != strings.ToLower(tok) {
+			b.WriteString("(" + quoted(tok) + " OR " + quoted(alt) + ")")
+		} else {
+			b.WriteString(quoted(tok))
 		}
 	}
 	return b.String()
+}
+
+// unUmlaut undoes the ASCII transliteration of German umlauts (ae/oe/ue →
+// a/o/u), word by word, so "zuerich"/"muenchen" reach the diacritic-folded
+// index terms. A digraph ending the word is left alone: that is "avenue",
+// "rue", "blue", "hague" — never an umlaut — and a variant there only doubles
+// the work of every street address.
+// ponytail: blind digraph replace otherwise — "neuer" also tries "neur", which
+// only adds candidates; a dictionary is the upgrade if those ever rank badly.
+var umlautDigraphs = strings.NewReplacer("ae", "a", "oe", "o", "ue", "u")
+
+func unUmlaut(s string) string {
+	toks := strings.Fields(strings.ToLower(s))
+	for i, t := range toks {
+		if strings.HasSuffix(t, "e") {
+			toks[i] = umlautDigraphs.Replace(t[:len(t)-1]) + "e"
+		} else {
+			toks[i] = umlautDigraphs.Replace(t)
+		}
+	}
+	return strings.Join(toks, " ")
+}
+
+// hasShortToken reports a 1-2 character word in the query. bm25 computes each
+// phrase's document frequency by walking its whole doclist — 53M rows for
+// "a"*, ~0.5s per such token on the planet — and for prefixes that short it
+// adds nothing over importance anyway, so the capped path skips it.
+func hasShortToken(q string) bool {
+	for _, tok := range queryTokens(q) {
+		tok = strings.TrimFunc(tok, unicode.IsPunct) // "st." is the token "st"
+		if !isNumeric(tok) && utf8.RuneCountInString(tok) < 3 {
+			return true
+		}
+	}
+	return false
 }
 
 // ErrQueryTooBroad reports a query whose FTS candidate set is too large to
@@ -293,6 +346,14 @@ func ftsCandidates(ctx context.Context, db *Index, match string) (int, error) {
 		SELECT 1 FROM features_fts WHERE features_fts MATCH ? LIMIT ?)`,
 		match, maxSearchCandidates+1).Scan(&n)
 	return n, err
+}
+
+// clampLimit applies the shared page-size rule: default 10, at most 50.
+func clampLimit(n int) int {
+	if n <= 0 {
+		return 10
+	}
+	return min(n, 50)
 }
 
 func isNumeric(s string) bool {
@@ -360,10 +421,7 @@ func Search(ctx context.Context, db *Index, sq SearchQuery) ([]Feature, error) {
 	if match == "" {
 		return nil, nil
 	}
-	limit := sq.Limit
-	if limit <= 0 || limit > 50 {
-		limit = 10
-	}
+	limit := clampLimit(sq.Limit)
 
 	// Guard: a short prefix ("par"*, "a"*) expands to millions of candidate
 	// rows, and the blended ORDER BY forces scoring+joining+sorting every one
@@ -388,8 +446,25 @@ func Search(ctx context.Context, db *Index, sq SearchQuery) ([]Feature, error) {
 
 	// The broad ranked result: prefix-matched, scored by bm25 + importance.
 	// 2x over-fetch feeds the duplicate collapse below without emptying the page.
-	main, err := searchRows(ctx, db, match, sq, 2*limit, true)
-	if err != nil {
+	var main []Feature
+	var err error
+	if db.capsSearch(sq) && hasShortToken(sq.Text) {
+		// bm25 is too costly here (see hasShortToken). Its useful effect on a
+		// short prefix was preferring rows matched by their own name over rows
+		// matched through a translation ("zü" → Zürich, not every country the
+		// Dutch call "Zuid-…"), so take name matches first, by importance, and
+		// only top up from the other columns.
+		if main, err = searchRows(ctx, db, "name:("+match+")", sq, 2*limit, false); err != nil {
+			return nil, err
+		}
+		if len(main) < 2*limit {
+			rest, err := searchRows(ctx, db, match, sq, 2*limit, false)
+			if err != nil {
+				return nil, err
+			}
+			main = append(main, rest...) // duplicates collapse in add() below
+		}
+	} else if main, err = searchRows(ctx, db, match, sq, 2*limit, true); err != nil {
 		return nil, err
 	}
 
@@ -398,14 +473,28 @@ func Search(ctx context.Context, db *Index, sq SearchQuery) ([]Feature, error) {
 	// wrong signal — it buries "Paris" (city, many languages) under small US
 	// towns named Paris, and "Säntis" (the peak) under "Santiso". This probe
 	// guarantees the most prominent exact-name match surfaces regardless of bm25.
-	// Best-effort: a malformed phrase must never break the main result.
-	// The probe over-fetches a fixed 20 rows, not the caller's limit: the phrase
-	// also matches names that merely contain the token ("Affoltern am Albis"),
-	// which can outrank the exact row and would otherwise crowd it out of a
-	// small limit before the fold-filter below runs.
-	// ponytail: 20 eyeballed; raise if a real query shows the exact row deeper.
-	fq := foldName(strings.TrimSpace(sq.Text))
-	exact, _ := searchRows(ctx, db, namePhrase(sq.Text), sq, 20, false)
+	// It covers the alt column too, and a row is exact when its primary name OR
+	// any name:<lang> equals the query: "munich" must surface München, not the
+	// village in North Dakota. Best-effort: a malformed phrase must never break
+	// the main result.
+	// The probe over-fetches a fixed number of rows, not the caller's limit: the
+	// phrase also matches names that merely contain the token ("Affoltern am
+	// Albis", and with alt every "Universität München"), which can outrank the
+	// exact row and would otherwise crowd it out before the filter below runs.
+	// ponytail: 100 eyeballed; raise if a real query shows the exact row deeper.
+	want := []string{foldKey(sq.Text), foldKey(unUmlaut(sq.Text))}
+	isExact := func(f Feature) bool {
+		if slices.Contains(want, foldKey(f.Name)) {
+			return true
+		}
+		for _, n := range f.Names {
+			if slices.Contains(want, foldKey(n)) {
+				return true
+			}
+		}
+		return false
+	}
+	exact, _ := searchRows(ctx, db, namePhrase(sq.Text), sq, 100, false)
 
 	out := make([]Feature, 0, limit)
 	add := func(f Feature) {
@@ -417,7 +506,7 @@ func Search(ctx context.Context, db *Index, sq SearchQuery) ([]Feature, error) {
 		out = append(out, f)
 	}
 	for _, f := range exact {
-		if foldName(f.Name) == fq {
+		if isExact(f) {
 			add(f)
 		}
 	}
@@ -452,10 +541,16 @@ func sameFeature(a, b Feature) bool {
 }
 
 // namePhrase builds an FTS5 column-scoped phrase that matches features whose
-// name contains the query as an exact token sequence (no prefix wildcard), e.g.
-// `name:"paris"`. The doubled-quote escapes any quote in the query.
+// name or alt names contain the query as an exact token sequence (no prefix
+// wildcard), e.g. `{name alt}:("paris")`, plus the un-transliterated variant
+// for "zuerich". The doubled-quote escapes any quote in the query.
 func namePhrase(q string) string {
-	return `name:"` + strings.ReplaceAll(strings.TrimSpace(q), `"`, `""`) + `"`
+	quoted := func(t string) string { return `"` + strings.ReplaceAll(strings.TrimSpace(t), `"`, `""`) + `"` }
+	expr := quoted(q)
+	if alt := unUmlaut(q); alt != strings.Join(strings.Fields(strings.ToLower(q)), " ") {
+		expr += " OR " + quoted(alt)
+	}
+	return `{name alt}:(` + expr + `)`
 }
 
 // searchRows runs one MATCH query under the shared bbox filter and proximity
@@ -556,6 +651,14 @@ func foldName(s string) string {
 	return diacriticFolder.Replace(strings.ToLower(s))
 }
 
+// foldKey is foldName with punctuation and spacing normalized away, the way
+// the FTS tokenizer sees a name: "st gallen" equals "St. Gallen".
+func foldKey(s string) string {
+	return strings.Join(strings.FieldsFunc(foldName(s), func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !unicode.IsMark(r)
+	}), " ")
+}
+
 // Reverse returns the nearest named feature to a point, searching ever-wider
 // boxes until one is found. types, when non-empty, restricts candidates to
 // those feature types (e.g. ["city","town","village"] → the settlement you're
@@ -601,9 +704,7 @@ const nearbyDistanceWeight = 25.0
 // exclude drops rows by OSM id — "around Zermatt" without Zermatt itself —
 // and is a no-op on index files predating the osm column.
 func Nearby(ctx context.Context, db *Index, lat, lon, radiusKm, minImportance float64, types []string, limit int, exclude ...string) ([]Feature, error) {
-	if limit <= 0 || limit > 50 {
-		limit = 10
-	}
+	limit = clampLimit(limit)
 	// Planar degrees with cos(lat) lon correction, like nearestWithin.
 	// ponytail: fine at ≤50 km; antimeridian/pole wrap ignored.
 	cosLat := math.Cos(lat * math.Pi / 180)

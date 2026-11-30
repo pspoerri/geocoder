@@ -1,12 +1,14 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log"
 	"math"
 	"net/http"
@@ -60,7 +62,7 @@ func serve(args []string) {
 	http.HandleFunc("/nearby", nearbyHandler(db))
 
 	log.Printf("listening on %s", *addr)
-	log.Fatal(http.ListenAndServe(*addr, cors(http.DefaultServeMux)))
+	log.Fatal(http.ListenAndServe(*addr, cors(gzipped(http.DefaultServeMux))))
 }
 
 // indexHandler serves the debug page at "/" (the catch-all pattern), 404 for
@@ -98,9 +100,12 @@ func allowedOrigin(origin string) bool {
 // cors reflects an allowed Origin and answers preflight. The API is GET-only.
 func cors(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Always, not just for allowed origins: responses are cacheable, and a
+		// copy cached without CORS headers must not be replayed to a
+		// cross-origin fetch.
+		w.Header().Set("Vary", "Origin")
 		if o := r.Header.Get("Origin"); allowedOrigin(o) {
 			w.Header().Set("Access-Control-Allow-Origin", o)
-			w.Header().Set("Vary", "Origin")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, OPTIONS")
 			w.Header().Set("Access-Control-Allow-Headers", "*")
 		}
@@ -111,6 +116,38 @@ func cors(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
+
+// gzipped compresses responses for clients that accept it: result rows carry
+// every name:<lang> translation, so a 50-row page is ~23 KB of JSON.
+func gzipped(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			next.ServeHTTP(w, r)
+			return
+		}
+		w.Header().Set("Content-Encoding", "gzip")
+		w.Header().Add("Vary", "Accept-Encoding")
+		gz := gzip.NewWriter(w)
+		defer gz.Close()
+		next.ServeHTTP(gzipWriter{w, gz}, r)
+	})
+}
+
+type gzipWriter struct {
+	http.ResponseWriter
+	gz io.Writer
+}
+
+func (g gzipWriter) Write(b []byte) (int, error) { return g.gz.Write(b) }
+
+// maxQueryBytes and maxQueryTokens bound /search input. Every extra prefix
+// token is another doclist to intersect — measured ~1.3s per one-letter token
+// on the planet, so 20 of them held a pool connection for 28s. Real queries
+// (a full street address with city and country) fit comfortably.
+const (
+	maxQueryBytes  = 200
+	maxQueryTokens = 8
+)
 
 // queryTimeout bounds any single request's hold on a pool connection —
 // without it a few slow-but-allowed queries can occupy the whole
@@ -141,6 +178,10 @@ func searchHandler(db *Index) http.HandlerFunc {
 			http.Error(w, "missing q", http.StatusBadRequest)
 			return
 		}
+		if len(q) > maxQueryBytes || len(queryTokens(q)) > maxQueryTokens {
+			http.Error(w, "query too long (max 200 bytes, 8 words)", http.StatusBadRequest)
+			return
+		}
 		limit, _ := strconv.Atoi(query.Get("limit"))
 		center, err := parseLonLat(query.Get("center"))
 		if err != nil {
@@ -167,6 +208,9 @@ func searchHandler(db *Index) http.HandlerFunc {
 		lang := query.Get("lang")
 		for i := range res {
 			present(&res[i], lang)
+		}
+		if res == nil {
+			res = []Feature{} // no match → [], not null
 		}
 		writeJSON(w, res)
 	}
@@ -379,5 +423,7 @@ func writeJSON(w http.ResponseWriter, v any) {
 	// charset=utf-8 so clients don't default to Latin-1 and render UTF-8 names
 	// (e.g. "Zürich") as mojibake ("ZÃ¼rich"). The bytes are already UTF-8.
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")
+	// The index only changes when the pod restarts on a new file.
+	w.Header().Set("Cache-Control", "public, max-age=3600")
 	json.NewEncoder(w).Encode(v)
 }

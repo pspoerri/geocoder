@@ -2,9 +2,12 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/ringsaturn/tzf"
@@ -119,5 +122,52 @@ func TestSpatialParamsRejectNaN(t *testing.T) {
 	}
 	if _, err := parseBBox("NaN,46,9,48"); err == nil {
 		t.Fatal("expected error for NaN bbox")
+	}
+}
+
+func TestSearchHandlerLimitsAndEmpty(t *testing.T) {
+	var err error
+	if finder, err = tzf.NewDefaultFinder(); err != nil {
+		t.Fatal(err)
+	}
+	db, err := OpenIndex(newTestIndex(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	h := gzipped(searchHandler(NewIndex(db)))
+	get := func(target string, gz bool) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodGet, target, nil)
+		if gz {
+			r.Header.Set("Accept-Encoding", "gzip")
+		}
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	if w := get("/search?q=a+a+a+a+a+a+a+a+a", false); w.Code != http.StatusBadRequest {
+		t.Errorf("9 tokens: status %d, want 400", w.Code)
+	}
+	if w := get("/search?q="+strings.Repeat("x", 201), false); w.Code != http.StatusBadRequest {
+		t.Errorf("201 bytes: status %d, want 400", w.Code)
+	}
+	for _, q := range []string{"%20%20", "nosuchplacexyz"} {
+		if w := get("/search?q="+q, false); strings.TrimSpace(w.Body.String()) != "[]" {
+			t.Errorf("q=%s: body %q, want []", q, w.Body.String())
+		}
+	}
+	w := get("/search?q=zurich", true)
+	if w.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("no gzip encoding: %v", w.Header())
+	}
+	zr, err := gzip.NewReader(w.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if b, _ := io.ReadAll(zr); !bytes.Contains(b, []byte("Zürich")) {
+		t.Errorf("gzip body lacks Zürich: %s", b)
+	}
+	if get("/search?q=zurich", false).Header().Get("Content-Encoding") != "" {
+		t.Error("gzip sent to a client that did not ask for it")
 	}
 }
