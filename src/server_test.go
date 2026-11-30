@@ -171,3 +171,15 @@ func TestSearchHandlerLimitsAndEmpty(t *testing.T) {
 		t.Error("gzip sent to a client that did not ask for it")
 	}
 }
+
+func TestPresentNoCountryForContinent(t *testing.T) {
+	c := Feature{Name: "Europe", Type: "continent", Lat: 51, Lon: 10}
+	v := Feature{Name: "Dorf", Type: "village", Lat: 51, Lon: 10}
+	c.Timezone, v.Timezone = "Europe/Berlin", "Europe/Berlin"
+	tzCountry = zoneCountry()
+	present(&c, "")
+	present(&v, "")
+	if c.Country != "" || v.Country != "DE" {
+		t.Errorf("continent country %q (want none), village %q (want DE)", c.Country, v.Country)
+	}
+}

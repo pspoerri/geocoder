@@ -412,7 +412,9 @@ func present(f *Feature, lang string) {
 	if f.Timezone == "" {
 		f.Timezone = finder.GetTimezoneName(f.Lon, f.Lat)
 	}
-	if f.Country == "" {
+	// Not for continents and seas: "Europe, Germany" is just where the
+	// label node sits.
+	if f.Country == "" && f.Type != "continent" && f.Type != "sea" {
 		f.Country = tzCountry[f.Timezone]
 	}
 	localize(f, lang)
