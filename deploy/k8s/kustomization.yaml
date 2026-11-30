@@ -2,8 +2,8 @@ apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 namespace: serve-geocoder
 resources:
-  - geocoder.yaml
+- geocoder.yaml
 images:
-  - name: geocoder
-    newName: ghcr.io/pspoerri/geocoder
-    newTag: latest   # no auto-rollout: delete the pod to pull a new image
+- name: geocoder
+  newName: ghcr.io/pspoerri/geocoder
+  newTag: v0.5.0
