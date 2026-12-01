@@ -160,7 +160,7 @@ On `/search`, each result has `matched`: which stored value the query hit —
 the hit was on something else (`int_name`, an ae/oe/ue spelling).
 
 `GET /openapi.json` is the OpenAPI 3.1 description of every endpoint and
-response field.
+response field. `GET /docs` renders it as a page.
 
 `GET /version` returns the server's release tag (`server.version`) and the
 source tag of each data file: `file`,

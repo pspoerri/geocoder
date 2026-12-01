@@ -41,6 +41,11 @@ var indexHTML []byte
 //go:embed openapi.json
 var openAPI []byte
 
+// docsHTML renders openAPI in the browser; no third-party viewer to load.
+//
+//go:embed docs.html
+var docsHTML []byte
+
 func serve(args []string) {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	addr := fs.String("addr", ":8080", "listen address")
@@ -79,6 +84,10 @@ func serve(args []string) {
 	}
 	http.HandleFunc("/version", versionHandler(version))
 	http.HandleFunc("/timezone", timezoneHandler)
+	http.HandleFunc("/docs", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.Write(docsHTML)
+	})
 	http.HandleFunc("/openapi.json", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json; charset=utf-8")
 		w.Write(openAPI)

@@ -462,6 +462,16 @@
      }
     }
    }
+  },
+  "/docs": {
+   "get": {
+    "summary": "This document as a readable page",
+    "responses": {
+     "200": {
+      "description": "HTML page."
+     }
+    }
+   }
   }
  },
  "components": {

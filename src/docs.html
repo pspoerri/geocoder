@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Simple Geocoder API</title>
+<style>
+  body { font: 15px/1.5 system-ui, sans-serif; max-width: 900px; margin: 2rem auto; padding: 0 1rem; color: #222; }
+  h1 { margin-bottom: 0; } h2 { margin-top: 2.2rem; border-bottom: 1px solid #ddd; padding-bottom: .2rem; }
+  h3 { font: 600 15px ui-monospace, monospace; margin: 1.6rem 0 .3rem; }
+  .get { background: #1a7f37; color: #fff; border-radius: 3px; padding: 1px 6px; font-size: 12px; margin-right: 6px; }
+  table { border-collapse: collapse; width: 100%; margin: .4rem 0; }
+  td, th { text-align: left; vertical-align: top; padding: 4px 10px 4px 0; border-bottom: 1px solid #eee; }
+  th { font-size: 12px; color: #777; font-weight: 500; }
+  code { font: 13px ui-monospace, monospace; background: #f4f4f4; padding: 0 3px; border-radius: 3px; }
+  .req { color: #b00; font-size: 12px; } .muted { color: #777; }
+  a { color: #0645ad; }
+</style>
+</head>
+<body>
+<h1 id="title">Simple Geocoder API</h1>
+<p class="muted">Rendered from <a href="/openapi.json">/openapi.json</a> (OpenAPI 3.1) · <a href="/">try it</a></p>
+<div id="doc">Loading…</div>
+<script>
+// A small renderer for our own spec, not a general OpenAPI viewer: GET
+// endpoints with query parameters and flat object schemas are all we have.
+const esc = s => String(s ?? '').replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`);
+const md = s => esc(s).replace(/`([^`]+)`/g, '<code>$1</code>');
+const refName = r => r.split('/').pop();
+function type(s) {
+  if (!s) return '';
+  if (s.$ref) return `<a href="#${refName(s.$ref)}">${refName(s.$ref)}</a>`;
+  if (s.type === 'array') return `array of ${type(s.items)}`;
+  if (s.enum) return s.enum.map(e => `<code>${esc(e)}</code>`).join(' ');
+  return esc(s.type || '');
+}
+function limits(s) {
+  const out = [];
+  if (s.default !== undefined) out.push(`default ${s.default}`);
+  if (s.minimum !== undefined) out.push(`min ${s.minimum}`);
+  if (s.exclusiveMinimum !== undefined) out.push(`> ${s.exclusiveMinimum}`);
+  if (s.maximum !== undefined) out.push(`max ${s.maximum}`);
+  return out.length ? ` <span class="muted">(${out.join(', ')})</span>` : '';
+}
+const rows = (head, body) => body.length ? `<table><tr>${head.map(h => `<th>${h}</th>`).join('')}</tr>${body.join('')}</table>` : '';
+fetch('/openapi.json').then(r => r.json()).then(spec => {
+  document.title = spec.info.title + ' API';
+  let h = `<p>${md(spec.info.description)}</p><h2>Endpoints</h2>`;
+  for (const [path, item] of Object.entries(spec.paths)) {
+    const op = item.get;
+    h += `<h3><span class="get">GET</span>${esc(path)}</h3><p>${md(op.summary)}${op.description ? ' ' + md(op.description) : ''}</p>`;
+    h += rows(['parameter', 'type', 'description'], (op.parameters || []).map(p =>
+      `<tr><td><code>${esc(p.name)}</code>${p.required ? ' <span class="req">required</span>' : ''}</td><td>${type(p.schema)}${limits(p.schema)}</td><td>${md(p.description)}</td></tr>`));
+    h += rows(['status', 'body', 'meaning'], Object.entries(op.responses).map(([code, r]) => {
+      const c = r.content || {}, s = (c['application/json'] || c['text/plain'] || {}).schema;
+      return `<tr><td><code>${code}</code></td><td>${c['text/plain'] ? 'text' : type(s) || 'object'}</td><td>${md(r.description)}</td></tr>`;
+    }));
+  }
+  h += '<h2>Response objects</h2>';
+  for (const [name, s] of Object.entries(spec.components.schemas)) {
+    h += `<h3 id="${name}">${name}</h3>${s.description ? `<p>${md(s.description)}</p>` : ''}`;
+    h += rows(['field', 'type', 'description'], Object.entries(s.properties).map(([k, p]) =>
+      `<tr><td><code>${esc(k)}</code>${(s.required || []).includes(k) ? ' <span class="req">always</span>' : ''}</td><td>${type(p)}</td><td>${md(p.description)}</td></tr>`));
+  }
+  document.getElementById('doc').innerHTML = h;
+}).catch(e => { document.getElementById('doc').textContent = 'Could not load /openapi.json: ' + e; });
+</script>
+</body>
+</html>
