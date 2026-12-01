@@ -146,7 +146,9 @@ an `admin` array: the areas that contain its point, finest first, then the
 continent — for Horgen: Bezirk Horgen, Zürich, Schweiz, Europe. Each entry
 has `name`, `name_en`, `type` (`municipality`, `county`, `state`, `country`,
 `continent`), `admin_level`, and, where the index has a row for that area,
-that row's position, `osm_id` and `wikidata`; `lang=` applies. The country
+that row's position, `osm_id` and `wikidata`; `lang=` applies. Rivers,
+ranges, deserts, seas and continents get no chain: they are indexed at one
+point of a much larger thing. The country
 of a result then comes from the border it lies inside. `-index` is what
 links areas to index rows, so rebuild the file after rebuilding the index.
 Areas whose outline does not close up are left out, and the server runs
@@ -219,6 +221,11 @@ kubectl -n serve-geocoder exec -i deploy/geocoder -c loader -- sh -c "
   [ \"\$(stat -c %s /data/$F.part)\" = $SIZE ] &&
   mv /data/$F.part /data/$F && echo OK" < data/$F
 ```
+
+The boundaries file goes up the same way (`F=boundaries-v1.sqlite`, under a
+gigabyte). The server reads it at startup only, so upload it before the
+release or restart the pod afterwards; rebuild and re-upload it after every
+index rebuild.
 
 The upload takes a while (75 GB) and prints `OK` only if every byte arrived
 and the file was renamed; without `OK`, rerun it.

@@ -257,6 +257,9 @@ func buildBoundaries(args []string) {
 		box, ok := areaBox(a, meta)
 		if !ok {
 			open++ // would answer wrongly; no answer is better
+			if a.level <= 4 {
+				log.Printf("boundaries: open outline, skipped: level %d %s (r%d)", a.level, a.name, a.id)
+			}
 			continue
 		}
 		var btype any

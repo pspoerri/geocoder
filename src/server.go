@@ -434,7 +434,7 @@ func localize(f *Feature, lang string) {
 // sovereign maps territories with their own ISO code to the country whose
 // OSM border contains them.
 var sovereign = map[string]string{
-	"HK": "CN", "MO": "CN",
+	"HK": "CN", "MO": "CN", "EH": "MA",
 	"GF": "FR", "GP": "FR", "MQ": "FR", "RE": "FR", "YT": "FR", "PM": "FR", "BL": "FR", "MF": "FR", "NC": "FR", "PF": "FR", "WF": "FR", "TF": "FR",
 	"PR": "US", "GU": "US", "VI": "US", "AS": "US", "MP": "US", "UM": "US",
 	"AW": "NL", "CW": "NL", "SX": "NL", "BQ": "NL",
@@ -451,10 +451,13 @@ func present(f *Feature, lang string) {
 	// Not for continents and seas: "Europe, Germany" is just where the
 	// label node sits.
 	point := f.Type != "continent" && f.Type != "sea"
+	// A river or a range is indexed at the mean of its course; the commune
+	// under that point says nothing about it.
+	local := point && f.Type != "river" && f.Type != "range" && f.Type != "desert"
 	if f.Country == "" && point {
 		f.Country = tzCountry[f.Timezone]
 	}
-	if bounds != nil && point {
+	if bounds != nil && local {
 		chain, isos, err := bounds.chain(f.Lat, f.Lon, lang, f.Country)
 		if err != nil {
 			log.Printf("boundaries: %v", err)
@@ -465,6 +468,9 @@ func present(f *Feature, lang string) {
 				// inside the commune its label happens to stand in.
 				f.Admin = nil
 				continue
+			}
+			if n := len(f.Admin); n > 0 && f.Admin[n-1].OSM == a.OSM {
+				continue // two levels linked to the same row (Paris the commune and the department)
 			}
 			f.Admin = append(f.Admin, a)
 		}
