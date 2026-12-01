@@ -162,7 +162,8 @@ the hit was on something else (`int_name`, an ae/oe/ue spelling).
 `GET /openapi.json` is the OpenAPI 3.1 description of every endpoint and
 response field.
 
-`GET /version` returns the source tag of each data file: `file`,
+`GET /version` returns the server's release tag (`server.version`) and the
+source tag of each data file: `file`,
 `data_timestamp` (when the OSM data was current), `built_at` and `source`.
 Files built before the tag existed report `file_modified` only.
 

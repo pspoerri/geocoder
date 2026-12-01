@@ -406,7 +406,7 @@
   },
   "/version": {
    "get": {
-    "summary": "Source tag of the served data files",
+    "summary": "Server version and source tag of the served data files",
     "description": "Use `data_timestamp` to tell how old the data is.",
     "responses": {
      "200": {
@@ -416,9 +416,22 @@
         "schema": {
          "type": "object",
          "required": [
+          "server",
           "index"
          ],
          "properties": {
+          "server": {
+           "type": "object",
+           "required": [
+            "version"
+           ],
+           "properties": {
+            "version": {
+             "type": "string",
+             "description": "Release tag of the running server, e.g. `v0.8.3`."
+            }
+           }
+          },
           "index": {
            "$ref": "#/components/schemas/SourceTag"
           },

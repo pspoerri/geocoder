@@ -112,7 +112,7 @@ async function reverse(lat, lon) {
 // Source tag from the data files, so stale data is visible at a glance.
 fetch('/version').then(r => r.json()).then(v => {
   const day = m => (m.data_timestamp || m.file_modified || '?').slice(0, 10);
-  $('#source').textContent = Object.entries(v).map(([k, m]) =>
+  $('#source').textContent = Object.entries(v).sort(([a], [b]) => (b === 'server') - (a === 'server')).map(([k, m]) => m.version ? `geocoder ${m.version}` :
     `${k}: ${m.file}, ${m.data_timestamp ? 'OSM data of' : 'file of'} ${day(m)}`).join(' · ');
 }).catch(() => {});
 </script>

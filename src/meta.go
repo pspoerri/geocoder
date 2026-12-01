@@ -15,6 +15,9 @@ import (
 	"github.com/paulmach/osm/osmpbf"
 )
 
+// version is the release tag, set at image build with -X main.version.
+var version = "dev"
+
 // pbfDataTime is the OSM replication timestamp in the file header: the moment
 // the data was current. "" when the header has none.
 func pbfDataTime(path string) string {

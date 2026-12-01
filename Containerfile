@@ -5,7 +5,10 @@ WORKDIR /src
 COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
-RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /geocoder ./src
+# VERSION is the release tag (or commit) the workflow passes in; /version
+# and the debug page show it.
+ARG VERSION=dev
+RUN CGO_ENABLED=0 go build -ldflags="-s -w -X main.version=${VERSION}" -o /geocoder ./src
 
 FROM scratch
 COPY --from=build /geocoder /geocoder

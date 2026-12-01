@@ -73,7 +73,7 @@ func serve(args []string) {
 	countryByName = indexCountryNames(countryNames)
 
 	http.HandleFunc("/", indexHandler)
-	version := map[string]map[string]string{"index": fileMeta(db.DB, *indexPath)}
+	version := map[string]map[string]string{"server": {"version": version}, "index": fileMeta(db.DB, *indexPath)}
 	if bounds != nil {
 		version["boundaries"] = fileMeta(bounds.db, *boundsPath)
 	}
