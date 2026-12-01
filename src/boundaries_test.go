@@ -135,3 +135,37 @@ func TestPolygons(t *testing.T) {
 		t.Errorf("simplify kept %v, want the ends and the two real corners", got)
 	}
 }
+
+func TestCityBeforeState(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "b.sqlite")
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(boundarySchema); err != nil {
+		t.Fatal(err)
+	}
+	db.Exec(`INSERT INTO ways VALUES(1, ?)`, way([2]float64{0, 0}, [2]float64{2, 0}, [2]float64{2, 2}, [2]float64{0, 2}, [2]float64{0, 0}))
+	db.Exec(`INSERT INTO areas(id, level, name, names, wikidata, iso) VALUES(20, 4, 'York', '', '', '')`)
+	db.Exec(`INSERT INTO area_box VALUES(20, 0, 2, 0, 2)`)
+	db.Exec(`INSERT INTO area_ways VALUES(20, 1, ?, ?)`, fix(0), fix(2))
+	db.Close()
+	if bounds, err = openBoundaries(path, nil); err != nil {
+		t.Fatal(err)
+	}
+	defer func() { bounds = nil }()
+	exact := []Feature{
+		{Name: "York", Type: "state", Country: "US", OSM: "r20", Lat: 1, Lon: 1},
+		{Name: "York", Type: "city", Country: "US", OSM: "n1", Lat: 5, Lon: 5}, // namesake outside the state
+		{Name: "York", Type: "city", Country: "CU", OSM: "n2", Lat: 1, Lon: 1},
+		{Name: "York", Type: "city", Country: "US", OSM: "n3", Lat: 1.5, Lon: 1.5},
+	}
+	cityBeforeState(exact)
+	var got []string
+	for _, f := range exact {
+		got = append(got, f.OSM)
+	}
+	if strings.Join(got, " ") != "n3 r20 n1 n2" {
+		t.Errorf("order = %v, want the city inside the state first, then the state", got)
+	}
+}

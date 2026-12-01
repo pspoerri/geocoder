@@ -459,6 +459,7 @@ func Search(ctx context.Context, db *Index, sq SearchQuery) ([]Feature, error) {
 		}
 	}
 
+	cityBeforeState(exact)
 	out := make([]Feature, 0, limit)
 	add := func(f Feature) {
 		for _, g := range out {
@@ -478,6 +479,36 @@ func Search(ctx context.Context, db *Index, sq SearchQuery) ([]Feature, error) {
 		out = out[:limit]
 	}
 	return out, nil
+}
+
+// cityBeforeState moves an exact-name city ahead of the same-named state it
+// lies in: "new york" and "são paulo" mean the city more often than the
+// state, whose importance is higher. A namesake elsewhere (Florida in Cuba,
+// Ontario in California) stays behind the state. Needs the boundaries.
+func cityBeforeState(exact []Feature) {
+	if bounds == nil {
+		return
+	}
+	for i := 0; i < len(exact); i++ {
+		st := exact[i]
+		if st.Type != "state" || st.OSM == "" {
+			continue
+		}
+		for j := i + 1; j < len(exact); j++ {
+			c := exact[j]
+			if c.Type != "city" || c.Country != st.Country {
+				continue
+			}
+			chain, _, err := bounds.chain(c.Lat, c.Lon, "", c.Country)
+			if err != nil || !slices.ContainsFunc(chain, func(a AdminArea) bool { return a.OSM == st.OSM }) {
+				continue
+			}
+			copy(exact[i+1:j+1], exact[i:j])
+			exact[i] = c
+			i++ // the state now sits one further on
+			break
+		}
+	}
 }
 
 // countryByName maps a folded country name in any language OSM carries
