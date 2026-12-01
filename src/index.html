@@ -22,11 +22,18 @@
   a:hover { text-decoration: underline; }
   .err { color: #b00; font-family: ui-monospace, monospace; }
   .hint { color: #999; font-size: 12px; }
+  #map { height: 420px; border: 1px solid #ddd; border-radius: 8px; margin: 0 0 1.2rem; }
 </style>
+<!-- Pinned and integrity-checked: the only third-party code on this page. -->
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.24.1/dist/maplibre-gl.css" integrity="sha384-uTttxo/aOKbdE5RlD/SPzSDoDmNvGlUYPjONi2MN/b7c9HPSvW07OIuyP7uL6jxK" crossorigin="anonymous">
+<script src="https://unpkg.com/maplibre-gl@5.24.1/dist/maplibre-gl.js" integrity="sha384-nXMl9YiLoSG5KBPTFgvxVuIqQQcqIvo0bFrvoEaGJC6r7IibIzF1S36Zbf/sKBtL" crossorigin="anonymous"></script>
 </head>
 <body>
 <h1>Simple Geocoder</h1>
 <p class="hint"><a href="/docs">API documentation</a> · <a href="/openapi.json">openapi.json</a></p>
+
+<div id="map"></div>
+<p class="hint">Results are shown on the map; click the map to reverse-geocode that point.</p>
 
 <fieldset>
   <legend>/search</legend>
@@ -63,6 +70,30 @@ function matched(r) {
   return `${m.value} (${l.slice(0, 4).join(', ')}${l.length > 4 ? ', …' : ''})`;
 }
 
+// The map shows whatever the last request returned. The page works without
+// it (library blocked or offline): every use is behind `if (map)`.
+let map, markers = [];
+if (window.maplibregl) {
+  map = new maplibregl.Map({ container: 'map', style: 'https://tiles.rsp.li/styles/white.json', center: [8.54, 47.37], zoom: 3 });
+  map.addControl(new maplibregl.NavigationControl());
+  map.on('click', e => reverse(+e.lngLat.lat.toFixed(6), +e.lngLat.lng.toFixed(6)));
+} else $('#map').textContent = 'The map library did not load.';
+
+function show(rows) {
+  if (!map) return;
+  markers.forEach(m => m.remove());
+  markers = rows.map(r => new maplibregl.Marker().setLngLat([r.lon, r.lat])
+    .setPopup(new maplibregl.Popup().setText(r.place_name || r.name)).addTo(map)); // setText: names come from OSM
+  if (rows.length === 1 && rows[0].bbox) {
+    const b = rows[0].bbox;
+    map.fitBounds([[b[0], b[1]], [b[2], b[3]]]);
+  } else if (rows.length) {
+    const b = new maplibregl.LngLatBounds();
+    rows.forEach(r => b.extend([r.lon, r.lat]));
+    map.fitBounds(b, { padding: 60, maxZoom: 14 });
+  }
+}
+
 function table(rows, q) {
   if (!rows || !rows.length) return '<p>no results</p>';
   const cols = q ? ['name', 'matched', ...COLS.slice(1)] : COLS;
@@ -89,7 +120,9 @@ $('#searchForm').onsubmit = async e => {
   if (!q) return;
   out.textContent = '…';
   try {
-    out.innerHTML = table(await getJSON(`/search?q=${encodeURIComponent(q)}&limit=${$('#limit').value}`), q);
+    const rows = await getJSON(`/search?q=${encodeURIComponent(q)}&limit=${$('#limit').value}`);
+    out.innerHTML = table(rows, q);
+    show(rows);
   } catch (err) { out.innerHTML = `<p class="err">${esc(err.message)}</p>`; }
 };
 
@@ -104,7 +137,9 @@ async function reverse(lat, lon) {
   $('#latlon').value = `${lat}, ${lon}`;
   out.textContent = '…';
   try {
-    out.innerHTML = table([await getJSON(`/reverse?lat=${lat}&lon=${lon}`)]); // /reverse already includes timezone
+    const row = await getJSON(`/reverse?lat=${lat}&lon=${lon}`); // /reverse already includes timezone
+    out.innerHTML = table([row]);
+    show([row]);
   } catch (err) { out.innerHTML = `<p class="err">${esc(err.message)}</p>`; }
 }
 </script>
