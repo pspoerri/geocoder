@@ -22,6 +22,8 @@
   a:hover { text-decoration: underline; }
   .err { color: #b00; font-family: ui-monospace, monospace; }
   .hint { color: #999; font-size: 12px; }
+  tr.hi td { background: #fff3c4; }
+  .maplibregl-marker.hi { filter: hue-rotate(150deg) saturate(2.5); z-index: 5; }
   #map { height: 420px; border: 1px solid #ddd; border-radius: 8px; margin: 0 0 1.2rem; }
 </style>
 <!-- Pinned and integrity-checked: the only third-party code on this page. -->
@@ -33,7 +35,7 @@
 <p class="hint"><a href="/docs">API documentation</a> · <a href="/openapi.json">openapi.json</a></p>
 
 <div id="map"></div>
-<p class="hint">Results are shown on the map; click the map to reverse-geocode that point.</p>
+<p class="hint">Results are shown on the map; hover a row or a marker to see which belongs to which, click the map to reverse-geocode that point.</p>
 
 <fieldset>
   <legend>/search</legend>
@@ -72,18 +74,34 @@ function matched(r) {
 
 // The map shows whatever the last request returned. The page works without
 // it (library blocked or offline): every use is behind `if (map)`.
-let map, markers = [];
+let map, markers = [], shownRows = [];
 if (window.maplibregl) {
   map = new maplibregl.Map({ container: 'map', style: 'https://tiles.rsp.li/styles/white.json', center: [8.54, 47.37], zoom: 3 });
   map.addControl(new maplibregl.NavigationControl());
   map.on('click', e => reverse(+e.lngLat.lat.toFixed(6), +e.lngLat.lng.toFixed(6)));
 } else $('#map').textContent = 'The map library did not load.';
 
-function show(rows) {
+// hover ties a table row to its marker, from either side: the row is tinted,
+// the marker recoloured and its label opened.
+function hover(i, on) {
+  shownRows[i]?.classList.toggle('hi', on);
+  const m = markers[i];
+  if (!m) return;
+  m.getElement().classList.toggle('hi', on);
+  on ? m.getPopup().addTo(map) : m.getPopup().remove();
+}
+
+// show puts the rows of the table just rendered into `out` on the map.
+function show(rows, out) {
   if (!map) return;
   markers.forEach(m => m.remove());
   markers = rows.map(r => new maplibregl.Marker().setLngLat([r.lon, r.lat])
-    .setPopup(new maplibregl.Popup().setText(r.place_name || r.name)).addTo(map)); // setText: names come from OSM
+    .setPopup(new maplibregl.Popup({ closeButton: false }).setText(r.place_name || r.name)).addTo(map)); // setText: names come from OSM
+  shownRows = [...out.querySelectorAll('tbody tr')];
+  rows.forEach((_, i) => [shownRows[i], markers[i].getElement()].forEach(el => {
+    el.onmouseenter = () => hover(i, true);
+    el.onmouseleave = () => hover(i, false);
+  }));
   if (rows.length === 1 && rows[0].bbox) {
     const b = rows[0].bbox;
     map.fitBounds([[b[0], b[1]], [b[2], b[3]]]);
@@ -122,7 +140,7 @@ $('#searchForm').onsubmit = async e => {
   try {
     const rows = await getJSON(`/search?q=${encodeURIComponent(q)}&limit=${$('#limit').value}`);
     out.innerHTML = table(rows, q);
-    show(rows);
+    show(rows, out);
   } catch (err) { out.innerHTML = `<p class="err">${esc(err.message)}</p>`; }
 };
 
@@ -139,7 +157,7 @@ async function reverse(lat, lon) {
   try {
     const row = await getJSON(`/reverse?lat=${lat}&lon=${lon}`); // /reverse already includes timezone
     out.innerHTML = table([row]);
-    show([row]);
+    show([row], out);
   } catch (err) { out.innerHTML = `<p class="err">${esc(err.message)}</p>`; }
 }
 </script>
