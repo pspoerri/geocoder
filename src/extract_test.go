@@ -232,3 +232,19 @@ func TestPostcodesAndGridHas(t *testing.T) {
 		t.Fatal("grid.has: want same folded name within three cells only")
 	}
 }
+
+func TestOwnWikidata(t *testing.T) {
+	for _, c := range []struct {
+		tags map[string]string
+		want string
+	}{
+		{map[string]string{"office": "company", "wikidata": "Q190464"}, ""},
+		{map[string]string{"office": "government", "wikidata": "Q1"}, "Q1"},
+		{map[string]string{"office": "company", "tourism": "attraction", "wikidata": "Q2"}, "Q2"},
+		{map[string]string{"amenity": "bank", "wikidata": "Q3"}, "Q3"},
+	} {
+		if got := ownWikidata(c.tags); got != c.want {
+			t.Errorf("%v: got %q, want %q", c.tags, got, c.want)
+		}
+	}
+}

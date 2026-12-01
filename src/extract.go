@@ -175,8 +175,25 @@ func namedFeature(tags map[string]string, typ string, lat, lon float64, id strin
 		Name: name, NameEn: names["en"], Names: names, Type: typ, Lat: lat, Lon: lon,
 		Importance: importance(typ, atoi(tags["population"])),
 		Country:    tags["addr:country"], Locality: tags["addr:city"],
-		Alt: alt, Wikidata: tags["wikidata"], OSM: id,
+		Alt: alt, Wikidata: ownWikidata(tags), OSM: id,
 	}, true
+}
+
+// ownWikidata is the feature's Wikidata id, unless it is a company office
+// tagged with the company's id (mappers use wikidata where brand:wikidata is
+// meant): the HSBC, Visa and Cathay Pacific branch offices in Sydney then
+// ranked like the companies' Wikipedia articles, ahead of towns. Government
+// and diplomatic offices are the entity itself (a ministry, an embassy), and
+// so is anything that is also a sight or an amenity.
+func ownWikidata(tags map[string]string) string {
+	switch tags["office"] {
+	case "", "government", "diplomatic":
+		return tags["wikidata"]
+	}
+	if tags["tourism"]+tags["historic"]+tags["amenity"] != "" {
+		return tags["wikidata"]
+	}
+	return ""
 }
 
 func nodeFeature(n *osm.Node) (Feature, bool) {
