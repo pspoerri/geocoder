@@ -485,6 +485,17 @@ func present(f *Feature, lang string) {
 			f.Admin = append(f.Admin, AdminArea{Name: c, Type: "continent"})
 		}
 	}
+	// A postcode's stored locality is the nearest town, which for a village
+	// postcode is the wrong place (8864 Reichenburg came out as Wald ZH). The
+	// commune its point lies in is right; the stored one is the fallback.
+	if f.Type == "postcode" {
+		for _, a := range f.Admin {
+			if a.AdminLevel >= 7 {
+				f.Locality = a.Name
+				break
+			}
+		}
+	}
 	localize(f, lang)
 	// A postcode row answers with the place it belongs to; the code moves
 	// to its own field. Done here, after ranking matched the code as name.
