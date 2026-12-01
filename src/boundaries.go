@@ -95,13 +95,16 @@ func crossings(pts []byte, x, y int64) (n int) {
 	return n
 }
 
-// levelType names an admin_level the way classifyRelation types its rows.
+// levelType names an admin_level the way classifyRelation types its rows,
+// except that level 5 is told apart from 6.
 func levelType(level int) string {
 	switch {
 	case level <= 2:
 		return "country"
 	case level <= 4:
 		return "state"
+	case level == 5:
+		return "region" // Verwaltungsregion, Regierungsbezirk: between state and county
 	case level <= 6:
 		return "county"
 	}
@@ -330,6 +333,7 @@ var levelTypes = map[string][]string{
 	"country":      {"country"},
 	"state":        {"state", "region", "province", "city", "county"},
 	"county":       {"county", "city", "town", "state", "province"},
+	"region":       {"county", "city", "town", "state", "province"},
 	"municipality": {"municipality", "city", "town", "village", "suburb", "hamlet"},
 }
 
