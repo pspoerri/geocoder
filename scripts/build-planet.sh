@@ -40,8 +40,8 @@ if ! command -v osmium >/dev/null; then
 fi
 
 # --- Stage 2: filter to named places, POIs, named streets ---
-if [ -f "$FILTERED" ]; then
-	log "filtered present, skipping"
+if [ -f "$FILTERED" ] || [ -f "$LOCATED" ]; then
+	log "filtered/located present, skipping filter"
 else
 	log "tags-filter -> $FILTERED"
 	osmium tags-filter -f pbf --overwrite -o "$FILTERED.part" "$PLANET" \
