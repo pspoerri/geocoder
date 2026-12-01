@@ -183,3 +183,31 @@ func TestPresentNoCountryForContinent(t *testing.T) {
 		t.Errorf("continent country %q (want none), village %q (want DE)", c.Country, v.Country)
 	}
 }
+
+func TestMatchOf(t *testing.T) {
+	munich := Feature{Name: "München", Type: "city", Names: map[string]string{"en": "Munich", "fr": "Munich", "it": "Monaco di Baviera"}}
+	zrh := Feature{Name: "Flughafen Zürich", Type: "poi", Names: map[string]string{"iata": "ZRH", "en": "Zurich Airport"}}
+	for _, c := range []struct {
+		f     Feature
+		q     string
+		field string
+		value string
+		langs int
+	}{
+		{munich, "münch", "name", "München", 0},
+		{munich, "munich", "names", "Munich", 2},
+		{munich, "monaco", "names", "Monaco di Baviera", 1},
+		{zrh, "zrh", "iata", "ZRH", 0},
+		{zrh, "zurich airport", "names", "Zurich Airport", 1},
+		{Feature{Name: "8001", Type: "postcode", Locality: "Zürich"}, "8001 zürich", "postcode", "8001", 0},
+		{Feature{Name: "Bahnhofstrasse 1", Type: "address", Locality: "Zürich"}, "bahnhofstrasse 1 zurich", "name", "Bahnhofstrasse 1", 0},
+	} {
+		m := matchOf(&c.f, c.q)
+		if m == nil || m.Field != c.field || m.Value != c.value || len(m.Langs) != c.langs {
+			t.Errorf("%q on %s: got %+v, want %s %q with %d langs", c.q, c.f.Name, m, c.field, c.value, c.langs)
+		}
+	}
+	if m := matchOf(&munich, "germany"); m != nil {
+		t.Errorf("no value matches: got %+v", m)
+	}
+}

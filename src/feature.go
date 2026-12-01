@@ -2,6 +2,7 @@ package main
 
 import (
 	"math"
+	"sort"
 	"strings"
 )
 
@@ -18,6 +19,9 @@ type Feature struct {
 	Country     string            `json:"country,omitempty"`      // ISO-3166 alpha-2 code
 	CountryName string            `json:"country_name,omitempty"` // country in ?lang= (or English); query time
 	Locality    string            `json:"locality,omitempty"`
+	Matched     *Match            `json:"matched,omitempty"`    // /search only: which value the query hit
+	Postcode    string            `json:"postcode,omitempty"`   // postcode rows only; their name is the place
+	Admin       []AdminArea       `json:"admin,omitempty"`      // containing areas, finest first, then the continent; needs a boundaries file
 	PlaceName   string            `json:"place_name,omitempty"` // "Name, Locality, Country"; built at query time
 	Alt         string            `json:"-"`                    // localized names + int_name, joined; searched, not shown
 	Wikidata    string            `json:"wikidata,omitempty"`   // Wikidata QID (e.g. Q243); a stable cross-rebuild key
@@ -26,6 +30,67 @@ type Feature struct {
 	DistanceM   float64           `json:"distance_m,omitempty"` // metres from the query point; /nearby only
 	Zoom        int               `json:"zoom,omitempty"`       // suggested map zoom for this feature; filled at query time
 	BBox        *[4]float64       `json:"bbox,omitempty"`       // minLon,minLat,maxLon,maxLat sized to Zoom; filled at query time
+}
+
+// Match says which value of a /search result the query hit, so a client can
+// decide what to show ("Munich" for München, the code for a postcode).
+type Match struct {
+	Field string   `json:"field"`           // name | names | iata | postcode
+	Value string   `json:"value"`           // the matched value as stored
+	Langs []string `json:"langs,omitempty"` // field "names": the languages carrying that value
+}
+
+// matchOf works on the stored row, before present() localizes or renames it.
+// A word matches by prefix, as in search; the locality may supply words the
+// name lacks ("bahnhofstrasse 1 zürich"). ponytail: recomputed from the row,
+// not reported by FTS, so it is nil for hits on int_name, a trailing country
+// word or an ae/oe/ue spelling.
+func matchOf(f *Feature, q string) *Match {
+	toks := strings.Fields(foldKey(q))
+	if len(toks) == 0 {
+		return nil
+	}
+	if f.Type == "postcode" {
+		return &Match{Field: "postcode", Value: f.Name}
+	}
+	hit := func(s string) bool {
+		words := strings.Fields(foldKey(s))
+		for _, t := range toks {
+			ok := false
+			for _, w := range words {
+				ok = ok || strings.HasPrefix(w, t)
+			}
+			if !ok {
+				return false
+			}
+		}
+		return true
+	}
+	if hit(f.Name + " " + f.Locality) {
+		return &Match{Field: "name", Value: f.Name}
+	}
+	if code := f.Names["iata"]; code != "" && hit(code) {
+		return &Match{Field: "iata", Value: code}
+	}
+	var best string
+	for _, v := range f.Names {
+		// The exact one if there is one, else the alphabetically first, so
+		// the answer does not depend on map order.
+		if hit(v+" "+f.Locality) && (best == "" || foldKey(v) == strings.Join(toks, " ") && foldKey(best) != foldKey(v) || foldKey(best) != strings.Join(toks, " ") && v < best) {
+			best = v
+		}
+	}
+	if best == "" {
+		return nil
+	}
+	m := &Match{Field: "names", Value: best}
+	for l, v := range f.Names {
+		if v == best {
+			m.Langs = append(m.Langs, l)
+		}
+	}
+	sort.Strings(m.Langs)
+	return m
 }
 
 // typeZoom is the map zoom a client should jump to when centering on a feature

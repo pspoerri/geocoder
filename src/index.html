@@ -35,7 +35,7 @@
     <button>search</button>
   </form>
   <div id="searchOut"></div>
-  <p class="hint">Click a result's lat to reverse-geocode it. <em>matched</em> shows the alternative name the query hit when the shown name does not contain it.</p>
+  <p class="hint">Click a result's lat to reverse-geocode it. <em>matched</em> shows what the query hit when it is not the shown name: an alternative name, a postcode or an airport code.</p>
 </fieldset>
 
 <fieldset>
@@ -52,21 +52,14 @@ const $ = s => document.querySelector(s);
 const COLS = ['name','type','importance','lat','lon','country','locality','timezone'];
 const esc = s => String(s).replace(/[&<>"]/g, c => `&#${c.charCodeAt(0)};`); // names come from OSM
 
-// matched names the alternative name (and its languages) that the query hit
-// when the shown name does not contain every query word, e.g. "munich" ->
-// "Munich (en, es, fr)". ponytail: recomputed here from the names map, not
-// reported by the server: blank for matches on int_name, the city label, a
-// trailing country word or an ae/oe/ue spelling.
-const words = s => s.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean);
-function matched(r, q) {
-  const toks = words(q);
-  const hit = s => { const w = words(s); return toks.every(t => w.some(x => x.startsWith(t))); };
-  if (!toks.length || hit(r.name)) return '';
-  const hits = Object.entries(r.names || {}).filter(([, v]) => hit(v));
-  if (!hits.length) return '';
-  const best = (hits.find(([, v]) => words(v).join(' ') === toks.join(' ')) || hits[0])[1];
-  const langs = hits.filter(([, v]) => v === best).map(([l]) => l).sort();
-  return `${best} (${langs.slice(0, 4).join(', ')}${langs.length > 4 ? ', …' : ''})`;
+// matched shows what the server says the query hit, when it is not simply
+// the shown name: "Munich (en, es, fr)", "postcode 8001", "iata ZRH".
+function matched(r) {
+  const m = r.matched;
+  if (!m || m.field === 'name') return '';
+  if (m.field !== 'names') return `${m.field} ${m.value}`;
+  const l = m.langs || [];
+  return `${m.value} (${l.slice(0, 4).join(', ')}${l.length > 4 ? ', …' : ''})`;
 }
 
 function table(rows, q) {
@@ -75,7 +68,7 @@ function table(rows, q) {
   const head = cols.map(c => `<th>${c}</th>`).join('');
   const body = rows.map(r => '<tr>' + cols.map(c => {
     const num = c === 'importance' || c === 'lat' || c === 'lon';
-    let v = c === 'matched' ? matched(r, q) : r[c] ?? '';
+    let v = c === 'matched' ? matched(r) : r[c] ?? '';
     if (c === 'importance' && v !== '') v = (+v).toFixed(3);
     if (c === 'lat') return `<td class="num"><a onclick="reverse(${r.lat},${r.lon})">${v}</a></td>`;
     return `<td class="${num ? 'num' : ''}">${esc(v)}</td>`;
@@ -113,6 +106,15 @@ async function reverse(lat, lon) {
     out.innerHTML = table([await getJSON(`/reverse?lat=${lat}&lon=${lon}`)]); // /reverse already includes timezone
   } catch (err) { out.innerHTML = `<p class="err">${esc(err.message)}</p>`; }
 }
+</script>
+<p class="hint" id="source"></p>
+<script>
+// Source tag from the data files, so stale data is visible at a glance.
+fetch('/version').then(r => r.json()).then(v => {
+  const day = m => (m.data_timestamp || m.file_modified || '?').slice(0, 10);
+  $('#source').textContent = Object.entries(v).map(([k, m]) =>
+    `${k}: ${m.file}, ${m.data_timestamp ? 'OSM data of' : 'file of'} ${day(m)}`).join(' · ');
+}).catch(() => {});
 </script>
 </body>
 </html>

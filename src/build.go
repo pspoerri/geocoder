@@ -87,6 +87,9 @@ func build(args []string) {
 	if err := CreateAttributeIndexes(db); err != nil {
 		log.Fatalf("attribute indexes: %v", err)
 	}
+	if err := writeMeta(db, *in); err != nil {
+		log.Fatalf("meta: %v", err)
+	}
 	if err := db.Close(); err != nil {
 		log.Fatalf("close index: %v", err)
 	}

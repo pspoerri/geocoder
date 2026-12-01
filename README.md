@@ -134,10 +134,40 @@ The osmium filter list is tunable — widen the `nw/...` tags to index more POI
 categories, or drop `w/highway` to shed street-level rows if the index trends
 over budget.
 
+### Boundaries file (optional)
+
+```bash
+./geocoder boundaries -in located.osm.pbf -index geocoder.sqlite -out boundaries.sqlite
+```
+
+A small sidecar with the full-resolution outlines of the administrative
+areas (OSM `admin_level` 2–8). Served with `-boundaries`, every result gains
+an `admin` array: the areas that contain its point, finest first, then the
+continent — for Horgen: Bezirk Horgen, Zürich, Schweiz, Europe. Each entry
+has `name`, `name_en`, `type` (`municipality`, `county`, `state`, `country`,
+`continent`), `admin_level`, and, where the index has a row for that area,
+that row's position, `osm_id` and `wikidata`; `lang=` applies. The country
+of a result then comes from the border it lies inside. `-index` is what
+links areas to index rows, so rebuild the file after rebuilding the index.
+Areas whose outline does not close up are left out, and the server runs
+without the chain when the file is missing.
+
+On `/search`, each result has `matched`: which stored value the query hit —
+`{"field": "name" | "names" | "iata" | "postcode", "value": …, "langs": […]}`
+(`langs` for `names`: the languages carrying that value). It is absent when
+the hit was on something else (a trailing country word, `int_name`).
+
+`GET /version` returns the source tag of each data file: `file`,
+`data_timestamp` (when the OSM data was current), `built_at` and `source`.
+Files built before the tag existed report `file_modified` only.
+
+A `postcode` result is named after its place (`name: "Zürich"`) and carries
+the code in `postcode`; its `place_name` reads "8001 Zürich, Switzerland".
+
 ## Serve
 
 ```bash
-./geocoder serve -index geocoder.sqlite -addr :8080
+./geocoder serve -index geocoder.sqlite -addr :8080   # add -boundaries boundaries.sqlite for the admin chain
 
 curl 'localhost:8080/search?q=bahnhofstrasse+1+zürich&limit=5'
 curl 'localhost:8080/reverse?lat=47.37&lon=8.54'

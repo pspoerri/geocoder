@@ -38,6 +38,7 @@ func serve(args []string) {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
 	addr := fs.String("addr", ":8080", "listen address")
 	indexPath := fs.String("index", "geocoder.sqlite", "index file")
+	boundsPath := fs.String("boundaries", "", "boundaries file (optional); adds the admin chain to results")
 	fs.Parse(args)
 
 	var err error
@@ -50,6 +51,14 @@ func serve(args []string) {
 	if err != nil {
 		log.Fatalf("open index %s: %v", *indexPath, err)
 	}
+	if *boundsPath != "" {
+		// Optional on purpose: a missing file serves without the chain
+		// instead of crash-looping the rollout.
+		if bounds, err = openBoundaries(*boundsPath, db); err != nil {
+			log.Printf("boundaries unavailable (%v); serving without the admin chain", err)
+			bounds = nil
+		}
+	}
 	tzCountry = zoneCountry()
 	if countryNames, err = LoadCountryNames(db); err != nil {
 		log.Printf("country names unavailable (%v); labels keep ISO codes", err)
@@ -57,6 +66,11 @@ func serve(args []string) {
 	countryByName = indexCountryNames(countryNames)
 
 	http.HandleFunc("/", indexHandler)
+	version := map[string]map[string]string{"index": fileMeta(db.DB, *indexPath)}
+	if bounds != nil {
+		version["boundaries"] = fileMeta(bounds.db, *boundsPath)
+	}
+	http.HandleFunc("/version", versionHandler(version))
 	http.HandleFunc("/timezone", timezoneHandler)
 	http.HandleFunc("/search", searchHandler(db))
 	http.HandleFunc("/reverse", reverseHandler(db))
@@ -208,6 +222,7 @@ func searchHandler(db *Index) http.HandlerFunc {
 		}
 		lang := query.Get("lang")
 		for i := range res {
+			res[i].Matched = matchOf(&res[i], q)
 			present(&res[i], lang)
 		}
 		if res == nil {
@@ -414,11 +429,44 @@ func present(f *Feature, lang string) {
 	}
 	// Not for continents and seas: "Europe, Germany" is just where the
 	// label node sits.
-	if f.Country == "" && f.Type != "continent" && f.Type != "sea" {
+	point := f.Type != "continent" && f.Type != "sea"
+	if f.Country == "" && point {
 		f.Country = tzCountry[f.Timezone]
 	}
+	if bounds != nil && point {
+		chain, iso, err := bounds.chain(f.Lat, f.Lon, lang)
+		if err != nil {
+			log.Printf("boundaries: %v", err)
+		}
+		for _, a := range chain {
+			if a.OSM == f.OSM {
+				// The feature is this area: it is not inside itself, nor
+				// inside the commune its label happens to stand in.
+				f.Admin = nil
+				continue
+			}
+			f.Admin = append(f.Admin, a)
+		}
+		if iso != "" {
+			f.Country = iso // the border beats the timezone and neighbour guesses
+		}
+		if c := continent(f.Timezone, f.Country); c != "" {
+			f.Admin = append(f.Admin, AdminArea{Name: c, Type: "continent"})
+		}
+	}
 	localize(f, lang)
+	// A postcode row answers with the place it belongs to; the code moves
+	// to its own field. Done here, after ranking matched the code as name.
+	if f.Type == "postcode" && f.Locality != "" {
+		f.Postcode, f.Name = f.Name, f.Locality
+	} else if f.Type == "postcode" {
+		f.Postcode = f.Name
+	}
 	f.setPlaceName()
+	if f.Postcode != "" && f.Postcode != f.Name {
+		// ponytail: "8001 Zürich", not each country's own order ("London SW1A 1AA").
+		f.PlaceName = f.Postcode + " " + f.PlaceName
+	}
 	f.setZoomBBox()
 }
 

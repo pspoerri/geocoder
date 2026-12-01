@@ -103,4 +103,11 @@ IMP_FLAG=()
 ./geocoder build -in "$LOCATED" -out "$INDEX.part" ${IMP_FLAG[@]+"${IMP_FLAG[@]}"}
 mv "$INDEX.part" "$INDEX"
 log "DONE -> $INDEX ($(du -h "$INDEX" | cut -f1))"
+
+# --- Stage 5: admin boundaries sidecar (linked to the index just built) ---
+BOUNDARIES="${BOUNDARIES:-$DATA/boundaries.sqlite}"
+log "building boundaries -> $BOUNDARIES"
+./geocoder boundaries -in "$LOCATED" -index "$INDEX" -out "$BOUNDARIES.part"
+mv "$BOUNDARIES.part" "$BOUNDARIES"
+log "DONE -> $BOUNDARIES ($(du -h "$BOUNDARIES" | cut -f1))"
 log "you can now reclaim space: rm $PLANET $FILTERED $LOCATED"
