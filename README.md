@@ -160,13 +160,14 @@ run against a cold page cache and can take seconds.
 **Index upload** (for each new compatibility version). The index is not in
 the image; it lives on the `geocoder-data` volume claim as
 `/data/geocoder-vN.sqlite`. `N` is the index compatibility version the image
-expects (the `-index` path in the `Containerfile`, currently `v2`): bump it
+expects (the `-index` path in the `Containerfile`, currently `v3`): bump it
 when a release needs a rebuilt index, and leave it alone otherwise.
 
 | version | file | built by | planet dump |
 |---|---|---|---|
 | v1 | `geocoder.sqlite` | up to v0.6.0 | before 2026-07-02 |
 | v2 | `geocoder-v2.sqlite` | v0.7.0 | 2026-11-23 |
+| v3 | `geocoder-v3.sqlite` | v0.8.0 | 2026-11-23 |
 
 Upgrade order: upload the new file next to the live one, then tag the
 release. Prod keeps serving the old file during the upload, the rollout
@@ -178,7 +179,7 @@ expects is missing, the `geocoder` container crash-loops. The image is
 (busybox) in the same pod:
 
 ```bash
-F=geocoder-v2.sqlite
+F=geocoder-v3.sqlite
 SIZE=$(stat -f %z data/$F)   # Linux: stat -c %s
 kubectl -n serve-geocoder exec -i deploy/geocoder -c loader -- sh -c "
   cat > /data/$F.part &&
