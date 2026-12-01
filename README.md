@@ -217,6 +217,7 @@ when a release needs a rebuilt index, and leave it alone otherwise.
 | v1 | `geocoder.sqlite` | up to v0.6.0 | before 2026-07-02 |
 | v2 | `geocoder-v2.sqlite` | v0.7.0 | 2026-11-23 |
 | v3 | `geocoder-v3.sqlite` | v0.8.0 | 2026-11-23 |
+| v4 | `geocoder-v4.sqlite` (boundaries embedded) | v0.9.0 | 2026-11-23 |
 
 Upgrade order: upload the new file next to the live one, then tag the
 release. Prod keeps serving the old file during the upload, the rollout
@@ -228,7 +229,7 @@ expects is missing, the `geocoder` container crash-loops. The image is
 (busybox) in the same pod:
 
 ```bash
-F=geocoder-v3.sqlite
+F=geocoder-v4.sqlite
 SIZE=$(stat -f %z data/$F)   # Linux: stat -c %s
 kubectl -n serve-geocoder exec -i deploy/geocoder -c loader -- sh -c "
   cat > /data/$F.part &&
@@ -236,10 +237,9 @@ kubectl -n serve-geocoder exec -i deploy/geocoder -c loader -- sh -c "
   mv /data/$F.part /data/$F && echo OK" < data/$F
 ```
 
-The boundaries file goes up the same way (`F=boundaries-v1.sqlite`, under a
-gigabyte). The server reads it at startup only, so upload it before the
-release or restart the pod afterwards; rebuild and re-upload it after every
-index rebuild.
+From v4 on the boundaries are embedded in the index (`build-planet.sh` does
+it), so there is one file to upload. A separate boundaries file passed with
+`-boundaries` is only read when the index has none.
 
 The upload takes a while (75 GB) and prints `OK` only if every byte arrived
 and the file was renamed; without `OK`, rerun it.
