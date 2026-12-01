@@ -101,13 +101,14 @@ IMP_FLAG=()
 # unbound under `set -u`, so the bare "${IMP_FLAG[@]}" aborts when there's no
 # importance file. The +-expansion yields nothing when unset, the args when set.
 ./geocoder build -in "$LOCATED" -out "$INDEX.part" ${IMP_FLAG[@]+"${IMP_FLAG[@]}"}
-mv "$INDEX.part" "$INDEX"
-log "DONE -> $INDEX ($(du -h "$INDEX" | cut -f1))"
 
-# --- Stage 5: admin boundaries sidecar (linked to the index just built) ---
-BOUNDARIES="${BOUNDARIES:-$DATA/boundaries.sqlite}"
-log "building boundaries -> $BOUNDARIES"
-./geocoder boundaries -in "$LOCATED" -index "$INDEX" -out "$BOUNDARIES.part"
+# --- Stage 5: admin boundaries, linked to the index just built and embedded
+# in it, so one file carries both. The separate file is kept as well: it is
+# what a boundaries-only fix would rebuild and upload (serve -boundaries).
+BOUNDARIES="${BOUNDARIES:-${INDEX%.sqlite}-boundaries.sqlite}"
+log "building boundaries -> $BOUNDARIES (and into the index)"
+./geocoder boundaries -in "$LOCATED" -index "$INDEX.part" -out "$BOUNDARIES.part" -embed
 mv "$BOUNDARIES.part" "$BOUNDARIES"
-log "DONE -> $BOUNDARIES ($(du -h "$BOUNDARIES" | cut -f1))"
+mv "$INDEX.part" "$INDEX"
+log "DONE -> $INDEX ($(du -h "$INDEX" | cut -f1)), $BOUNDARIES ($(du -h "$BOUNDARIES" | cut -f1))"
 log "you can now reclaim space: rm $PLANET $FILTERED $LOCATED"
