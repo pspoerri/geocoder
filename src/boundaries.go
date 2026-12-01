@@ -447,10 +447,10 @@ func (b *boundaries) inside(area, x, y int64) (bool, error) {
 
 // chain returns the areas containing the point, finest first, and the ISO
 // codes of the countries claiming it (one, or two for Crimea; the chain lists
-// only the first). Each area is the index row for it
+// only one: `country` if it is among them, else the lowest relation id). Each area is the index row for it
 // when the file links one (so it carries that row's names and position), else
 // the boundary relation's own name.
-func (b *boundaries) chain(lat, lon float64, lang string) (out []AdminArea, isos []string, err error) {
+func (b *boundaries) chain(lat, lon float64, lang, country string) (out []AdminArea, isos []string, err error) {
 	rows, err := b.db.Query(`SELECT a.id, a.level, a.name, a.names, a.wikidata, a.iso, a.btype, a.blat, a.blon
 		FROM area_box r JOIN areas a ON a.id = r.id
 		WHERE r.minlat <= ?1 AND r.maxlat >= ?1
@@ -484,6 +484,9 @@ func (b *boundaries) chain(lat, lon float64, lang string) (out []AdminArea, isos
 	sort.Slice(cands, func(i, j int) bool {
 		if cands[i].level != cands[j].level {
 			return cands[i].level > cands[j].level
+		}
+		if pi, pj := strings.EqualFold(cands[i].iso.String, country), strings.EqualFold(cands[j].iso.String, country); pi != pj && country != "" {
+			return pi
 		}
 		return cands[i].id < cands[j].id
 	})

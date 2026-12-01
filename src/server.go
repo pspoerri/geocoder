@@ -455,7 +455,7 @@ func present(f *Feature, lang string) {
 		f.Country = tzCountry[f.Timezone]
 	}
 	if bounds != nil && point {
-		chain, isos, err := bounds.chain(f.Lat, f.Lon, lang)
+		chain, isos, err := bounds.chain(f.Lat, f.Lon, lang, f.Country)
 		if err != nil {
 			log.Printf("boundaries: %v", err)
 		}

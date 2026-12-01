@@ -69,7 +69,7 @@ func TestBoundaryChain(t *testing.T) {
 		{0.5, 178, "", ""},
 		{0.5, -178, "", ""},
 	} {
-		chain, isos, err := b.chain(c.lat, c.lon, "")
+		chain, isos, err := b.chain(c.lat, c.lon, "", "")
 		if err != nil {
 			t.Fatal(err)
 		}
