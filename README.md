@@ -155,7 +155,10 @@ without the chain when the file is missing.
 On `/search`, each result has `matched`: which stored value the query hit —
 `{"field": "name" | "names" | "iata" | "postcode", "value": …, "langs": […]}`
 (`langs` for `names`: the languages carrying that value). It is absent when
-the hit was on something else (a trailing country word, `int_name`).
+the hit was on something else (`int_name`, an ae/oe/ue spelling).
+
+`GET /openapi.json` is the OpenAPI 3.1 description of every endpoint and
+response field.
 
 `GET /version` returns the source tag of each data file: `file`,
 `data_timestamp` (when the OSM data was current), `built_at` and `source`.

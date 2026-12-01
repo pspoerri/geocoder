@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -68,7 +69,7 @@ func TestBoundaryChain(t *testing.T) {
 		{0.5, 178, "", ""},
 		{0.5, -178, "", ""},
 	} {
-		chain, iso, err := b.chain(c.lat, c.lon, "")
+		chain, isos, err := b.chain(c.lat, c.lon, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -79,6 +80,7 @@ func TestBoundaryChain(t *testing.T) {
 			}
 			got += a.Name
 		}
+		iso := strings.Join(isos, ",")
 		if got != c.want || iso != c.iso {
 			t.Errorf("(%v, %v): chain %q iso %q, want %q %q", c.lat, c.lon, got, iso, c.want, c.iso)
 		}

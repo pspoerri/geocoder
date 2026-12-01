@@ -13,6 +13,7 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +34,12 @@ var (
 
 //go:embed index.html
 var indexHTML []byte
+
+// openAPI describes the HTTP API; hand-written, checked against the routes
+// and the Feature fields by TestOpenAPI.
+//
+//go:embed openapi.json
+var openAPI []byte
 
 func serve(args []string) {
 	fs := flag.NewFlagSet("serve", flag.ExitOnError)
@@ -72,6 +79,10 @@ func serve(args []string) {
 	}
 	http.HandleFunc("/version", versionHandler(version))
 	http.HandleFunc("/timezone", timezoneHandler)
+	http.HandleFunc("/openapi.json", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json; charset=utf-8")
+		w.Write(openAPI)
+	})
 	http.HandleFunc("/search", searchHandler(db))
 	http.HandleFunc("/reverse", reverseHandler(db))
 	http.HandleFunc("/nearby", nearbyHandler(db))
@@ -420,6 +431,16 @@ func localize(f *Feature, lang string) {
 	}
 }
 
+// sovereign maps territories with their own ISO code to the country whose
+// OSM border contains them.
+var sovereign = map[string]string{
+	"HK": "CN", "MO": "CN",
+	"GF": "FR", "GP": "FR", "MQ": "FR", "RE": "FR", "YT": "FR", "PM": "FR", "BL": "FR", "MF": "FR", "NC": "FR", "PF": "FR", "WF": "FR", "TF": "FR",
+	"PR": "US", "GU": "US", "VI": "US", "AS": "US", "MP": "US", "UM": "US",
+	"AW": "NL", "CW": "NL", "SX": "NL", "BQ": "NL",
+	"AX": "FI", "SJ": "NO", "BV": "NO", "CX": "AU", "CC": "AU", "NF": "AU", "HM": "AU",
+}
+
 // present finalizes a row for the response: timezone (kept if the handler set
 // one), a timezone→country fallback for rows the build left countryless,
 // localized name/country, the display label, and the zoom/bbox hints.
@@ -434,7 +455,7 @@ func present(f *Feature, lang string) {
 		f.Country = tzCountry[f.Timezone]
 	}
 	if bounds != nil && point {
-		chain, iso, err := bounds.chain(f.Lat, f.Lon, lang)
+		chain, isos, err := bounds.chain(f.Lat, f.Lon, lang)
 		if err != nil {
 			log.Printf("boundaries: %v", err)
 		}
@@ -447,10 +468,14 @@ func present(f *Feature, lang string) {
 			}
 			f.Admin = append(f.Admin, a)
 		}
-		if iso != "" {
-			f.Country = iso // the border beats the timezone and neighbour guesses
+		// The border corrects a country the build guessed from neighbours
+		// or the timezone (Hà Nội as TH). The stored code stays when it is
+		// one of the countries claiming the point, or a territory with its
+		// own code inside its sovereign's border.
+		if len(isos) > 0 && !slices.Contains(isos, f.Country) && !slices.Contains(isos, sovereign[f.Country]) {
+			f.Country = isos[0]
 		}
-		if c := continent(f.Timezone, f.Country); c != "" {
+		if c := continent(f.Timezone, tzCountry[f.Timezone]); c != "" {
 			f.Admin = append(f.Admin, AdminArea{Name: c, Type: "continent"})
 		}
 	}

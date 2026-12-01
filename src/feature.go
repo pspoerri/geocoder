@@ -43,13 +43,21 @@ type Match struct {
 // matchOf works on the stored row, before present() localizes or renames it.
 // A word matches by prefix, as in search; the locality may supply words the
 // name lacks ("bahnhofstrasse 1 zürich"). ponytail: recomputed from the row,
-// not reported by FTS, so it is nil for hits on int_name, a trailing country
-// word or an ae/oe/ue spelling.
+// not reported by FTS, so it is nil for hits on int_name or an ae/oe/ue
+// spelling.
 func matchOf(f *Feature, q string) *Match {
 	toks := strings.Fields(foldKey(q))
-	if len(toks) == 0 {
-		return nil
+	// Up to two trailing words may be a country filter ("paris france",
+	// "new york united states"), which no stored value contains.
+	for n := len(toks); n > 0 && n >= len(toks)-2; n-- {
+		if m := matchToks(f, toks[:n]); m != nil {
+			return m
+		}
 	}
+	return nil
+}
+
+func matchToks(f *Feature, toks []string) *Match {
 	if f.Type == "postcode" {
 		return &Match{Field: "postcode", Value: f.Name}
 	}

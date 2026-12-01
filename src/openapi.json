@@ -1,0 +1,687 @@
+{
+ "openapi": "3.1.0",
+ "info": {
+  "title": "Simple Geocoder",
+  "version": "1",
+  "description": "Forward and reverse geocoding over OpenStreetMap data. Coordinates are WGS84; `center` and `bbox` use GeoJSON lon,lat order. Data © OpenStreetMap contributors (ODbL)."
+ },
+ "paths": {
+  "/search": {
+   "get": {
+    "summary": "Find places by name, address, postcode or airport code",
+    "parameters": [
+     {
+      "name": "q",
+      "in": "query",
+      "required": true,
+      "description": "Query text, at most 200 bytes and 8 words. The last word matches by prefix. A trailing country name filters by country.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "description": "Number of results.",
+      "schema": {
+       "type": "integer",
+       "default": 10,
+       "minimum": 1,
+       "maximum": 50
+      }
+     },
+     {
+      "name": "type",
+      "in": "query",
+      "required": false,
+      "description": "Comma-separated feature types to restrict to, e.g. `city,town,village`.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "lang",
+      "in": "query",
+      "required": false,
+      "description": "Language code (e.g. `en`, `fr`): localizes `name`, `country_name` and the admin chain where a translation exists.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "center",
+      "in": "query",
+      "required": false,
+      "description": "`lon,lat`: bias the ranking toward this point.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "bbox",
+      "in": "query",
+      "required": false,
+      "description": "`minLon,minLat,maxLon,maxLat`: only results inside this box.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Matches, best first; `[]` when none.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/Feature"
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "Missing or invalid parameter.",
+      "content": {
+       "text/plain": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "422": {
+      "description": "Query too broad for this index.",
+      "content": {
+       "text/plain": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "504": {
+      "description": "Timed out.",
+      "content": {
+       "text/plain": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/reverse": {
+   "get": {
+    "summary": "Nearest feature to a point",
+    "description": "Without `type`, area features (river, sea, bay, continent, range, desert, valley, park, county, municipality, postcode) are never returned.",
+    "parameters": [
+     {
+      "name": "lat",
+      "in": "query",
+      "required": true,
+      "description": "Latitude (WGS84).",
+      "schema": {
+       "type": "number",
+       "minimum": -90,
+       "maximum": 90
+      }
+     },
+     {
+      "name": "lon",
+      "in": "query",
+      "required": true,
+      "description": "Longitude (WGS84).",
+      "schema": {
+       "type": "number",
+       "minimum": -180,
+       "maximum": 180
+      }
+     },
+     {
+      "name": "type",
+      "in": "query",
+      "required": false,
+      "description": "Comma-separated feature types to restrict to, e.g. `city,town,village`.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "lang",
+      "in": "query",
+      "required": false,
+      "description": "Language code (e.g. `en`, `fr`): localizes `name`, `country_name` and the admin chain where a translation exists.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Feature"
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "Invalid lat/lon.",
+      "content": {
+       "text/plain": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "No feature near the point.",
+      "content": {
+       "text/plain": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "504": {
+      "description": "Timed out.",
+      "content": {
+       "text/plain": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/nearby": {
+   "get": {
+    "summary": "Notable features around a point",
+    "description": "Without `type`, `county` and `municipality` are left out.",
+    "parameters": [
+     {
+      "name": "lat",
+      "in": "query",
+      "required": true,
+      "description": "Latitude (WGS84).",
+      "schema": {
+       "type": "number",
+       "minimum": -90,
+       "maximum": 90
+      }
+     },
+     {
+      "name": "lon",
+      "in": "query",
+      "required": true,
+      "description": "Longitude (WGS84).",
+      "schema": {
+       "type": "number",
+       "minimum": -180,
+       "maximum": 180
+      }
+     },
+     {
+      "name": "radius",
+      "in": "query",
+      "required": false,
+      "description": "Search radius in km.",
+      "schema": {
+       "type": "number",
+       "default": 10,
+       "exclusiveMinimum": 0,
+       "maximum": 50
+      }
+     },
+     {
+      "name": "min_importance",
+      "in": "query",
+      "required": false,
+      "description": "Only features at least this important.",
+      "schema": {
+       "type": "number",
+       "default": 0.3,
+       "minimum": 0
+      }
+     },
+     {
+      "name": "limit",
+      "in": "query",
+      "required": false,
+      "description": "Number of results.",
+      "schema": {
+       "type": "integer",
+       "default": 10,
+       "minimum": 1,
+       "maximum": 50
+      }
+     },
+     {
+      "name": "type",
+      "in": "query",
+      "required": false,
+      "description": "Comma-separated feature types to restrict to, e.g. `city,town,village`.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "exclude",
+      "in": "query",
+      "required": false,
+      "description": "Comma-separated `osm_id`s to leave out, typically the feature the point came from.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "lang",
+      "in": "query",
+      "required": false,
+      "description": "Language code (e.g. `en`, `fr`): localizes `name`, `country_name` and the admin chain where a translation exists.",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "Features with `distance_m`; `[]` when none.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "array",
+         "items": {
+          "$ref": "#/components/schemas/Feature"
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "Invalid parameter.",
+      "content": {
+       "text/plain": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "504": {
+      "description": "Timed out.",
+      "content": {
+       "text/plain": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/timezone": {
+   "get": {
+    "summary": "IANA timezone of a point",
+    "parameters": [
+     {
+      "name": "lat",
+      "in": "query",
+      "required": true,
+      "description": "Latitude (WGS84).",
+      "schema": {
+       "type": "number",
+       "minimum": -90,
+       "maximum": 90
+      }
+     },
+     {
+      "name": "lon",
+      "in": "query",
+      "required": true,
+      "description": "Longitude (WGS84).",
+      "schema": {
+       "type": "number",
+       "minimum": -180,
+       "maximum": 180
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "timezone"
+         ],
+         "properties": {
+          "timezone": {
+           "type": "string",
+           "examples": [
+            "Europe/Zurich"
+           ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "Invalid lat/lon.",
+      "content": {
+       "text/plain": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "No timezone for the point.",
+      "content": {
+       "text/plain": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/version": {
+   "get": {
+    "summary": "Source tag of the served data files",
+    "description": "Use `data_timestamp` to tell how old the data is.",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "index"
+         ],
+         "properties": {
+          "index": {
+           "$ref": "#/components/schemas/SourceTag"
+          },
+          "boundaries": {
+           "$ref": "#/components/schemas/SourceTag"
+          }
+         }
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/openapi.json": {
+   "get": {
+    "summary": "This document",
+    "responses": {
+     "200": {
+      "description": "OK",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object"
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ "components": {
+  "schemas": {
+   "Feature": {
+    "type": "object",
+    "required": [
+     "name",
+     "type",
+     "lat",
+     "lon",
+     "importance"
+    ],
+    "properties": {
+     "name": {
+      "type": "string",
+      "description": "Local name, or the `lang` translation. For a postcode result: the place it belongs to."
+     },
+     "name_en": {
+      "type": "string"
+     },
+     "names": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string"
+      },
+      "description": "Language code → name; an airport's code under `iata`."
+     },
+     "type": {
+      "type": "string",
+      "enum": [
+       "country",
+       "state",
+       "region",
+       "province",
+       "city",
+       "town",
+       "village",
+       "hamlet",
+       "suburb",
+       "neighbourhood",
+       "locality",
+       "island",
+       "peak",
+       "pass",
+       "ridge",
+       "glacier",
+       "water",
+       "waterfall",
+       "street",
+       "poi",
+       "address",
+       "continent",
+       "sea",
+       "bay",
+       "river",
+       "range",
+       "valley",
+       "desert",
+       "cape",
+       "beach",
+       "park",
+       "county",
+       "municipality",
+       "postcode"
+      ]
+     },
+     "lat": {
+      "type": "number"
+     },
+     "lon": {
+      "type": "number"
+     },
+     "importance": {
+      "type": "number",
+      "description": "Rank, roughly 0–1.3; higher is more prominent."
+     },
+     "country": {
+      "type": "string",
+      "description": "ISO 3166-1 alpha-2."
+     },
+     "country_name": {
+      "type": "string"
+     },
+     "locality": {
+      "type": "string",
+      "description": "Nearest settlement, where that is meaningful."
+     },
+     "matched": {
+      "$ref": "#/components/schemas/Match"
+     },
+     "postcode": {
+      "type": "string",
+      "description": "Postcode results only: the code."
+     },
+     "admin": {
+      "type": "array",
+      "items": {
+       "$ref": "#/components/schemas/AdminArea"
+      },
+      "description": "Areas containing the point, finest first, then the continent. Present when a boundaries file is served."
+     },
+     "place_name": {
+      "type": "string",
+      "description": "Display label, e.g. `Horgen, Switzerland` or `8001 Zürich, Switzerland`."
+     },
+     "wikidata": {
+      "type": "string"
+     },
+     "osm_id": {
+      "type": "string",
+      "description": "`n`/`w`/`r` + OSM id; stable across index rebuilds."
+     },
+     "timezone": {
+      "type": "string"
+     },
+     "distance_m": {
+      "type": "number",
+      "description": "/nearby only."
+     },
+     "zoom": {
+      "type": "integer",
+      "description": "Suggested map zoom."
+     },
+     "bbox": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 4,
+      "maxItems": 4,
+      "description": "minLon,minLat,maxLon,maxLat sized to `zoom`; synthetic, not the real extent."
+     }
+    }
+   },
+   "Match": {
+    "type": "object",
+    "description": "/search only: which stored value the query hit. Absent when the hit was on something else (e.g. int_name).",
+    "required": [
+     "field",
+     "value"
+    ],
+    "properties": {
+     "field": {
+      "type": "string",
+      "enum": [
+       "name",
+       "names",
+       "iata",
+       "postcode"
+      ]
+     },
+     "value": {
+      "type": "string"
+     },
+     "langs": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "For `names`: the languages carrying that value."
+     }
+    }
+   },
+   "AdminArea": {
+    "type": "object",
+    "required": [
+     "name",
+     "type"
+    ],
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "name_en": {
+      "type": "string"
+     },
+     "type": {
+      "type": "string",
+      "enum": [
+       "municipality",
+       "county",
+       "state",
+       "country",
+       "continent"
+      ]
+     },
+     "admin_level": {
+      "type": "integer",
+      "description": "OSM admin_level, 2–8; absent for the continent."
+     },
+     "lat": {
+      "type": "number"
+     },
+     "lon": {
+      "type": "number"
+     },
+     "wikidata": {
+      "type": "string"
+     },
+     "osm_id": {
+      "type": "string"
+     }
+    }
+   },
+   "SourceTag": {
+    "type": "object",
+    "required": [
+     "file"
+    ],
+    "properties": {
+     "file": {
+      "type": "string"
+     },
+     "data_timestamp": {
+      "type": "string",
+      "format": "date-time",
+      "description": "When the OSM data was current."
+     },
+     "built_at": {
+      "type": "string",
+      "format": "date-time"
+     },
+     "source": {
+      "type": "string"
+     },
+     "file_modified": {
+      "type": "string",
+      "format": "date-time",
+      "description": "File time; the only date for files built before the tag existed."
+     }
+    }
+   }
+  }
+ }
+}

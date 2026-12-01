@@ -198,6 +198,7 @@ func TestMatchOf(t *testing.T) {
 		{munich, "munich", "names", "Munich", 2},
 		{munich, "monaco", "names", "Monaco di Baviera", 1},
 		{zrh, "zrh", "iata", "ZRH", 0},
+		{munich, "munich germany", "names", "Munich", 2},
 		{zrh, "zurich airport", "names", "Zurich Airport", 1},
 		{Feature{Name: "8001", Type: "postcode", Locality: "Zürich"}, "8001 zürich", "postcode", "8001", 0},
 		{Feature{Name: "Bahnhofstrasse 1", Type: "address", Locality: "Zürich"}, "bahnhofstrasse 1 zurich", "name", "Bahnhofstrasse 1", 0},
@@ -207,7 +208,48 @@ func TestMatchOf(t *testing.T) {
 			t.Errorf("%q on %s: got %+v, want %s %q with %d langs", c.q, c.f.Name, m, c.field, c.value, c.langs)
 		}
 	}
-	if m := matchOf(&munich, "germany"); m != nil {
+	if m := matchOf(&munich, "berlin germany"); m != nil {
 		t.Errorf("no value matches: got %+v", m)
+	}
+}
+
+// The spec is hand-written: fail when a Feature field or a type is missing
+// from it, the two places it would otherwise drift.
+func TestOpenAPI(t *testing.T) {
+	var spec struct {
+		Paths      map[string]any
+		Components struct {
+			Schemas map[string]struct {
+				Properties map[string]struct{ Enum []string }
+			}
+		}
+	}
+	if err := json.Unmarshal(openAPI, &spec); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{"/search", "/reverse", "/nearby", "/timezone", "/version", "/openapi.json"} {
+		if spec.Paths[p] == nil {
+			t.Errorf("path %s missing", p)
+		}
+	}
+	b, _ := json.Marshal(Feature{Name: "x", NameEn: "x", Names: map[string]string{"a": "b"}, Country: "x", CountryName: "x",
+		Locality: "x", Matched: &Match{}, Postcode: "x", Admin: []AdminArea{{}}, PlaceName: "x", Wikidata: "x", OSM: "x",
+		Timezone: "x", DistanceM: 1, Zoom: 1, BBox: &[4]float64{}})
+	var fields map[string]any
+	json.Unmarshal(b, &fields)
+	props := spec.Components.Schemas["Feature"].Properties
+	for k := range fields {
+		if _, ok := props[k]; !ok {
+			t.Errorf("Feature.%s missing from the spec", k)
+		}
+	}
+	enum := map[string]bool{}
+	for _, v := range props["type"].Enum {
+		enum[v] = true
+	}
+	for typ := range typeZoom {
+		if !enum[typ] {
+			t.Errorf("type %s missing from the spec", typ)
+		}
 	}
 }

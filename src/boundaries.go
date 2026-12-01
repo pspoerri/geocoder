@@ -446,16 +446,17 @@ func (b *boundaries) inside(area, x, y int64) (bool, error) {
 }
 
 // chain returns the areas containing the point, finest first, and the ISO
-// code of its country ("" when unknown). Each area is the index row for it
+// codes of the countries claiming it (one, or two for Crimea; the chain lists
+// only the first). Each area is the index row for it
 // when the file links one (so it carries that row's names and position), else
 // the boundary relation's own name.
-func (b *boundaries) chain(lat, lon float64, lang string) (out []AdminArea, iso string, err error) {
+func (b *boundaries) chain(lat, lon float64, lang string) (out []AdminArea, isos []string, err error) {
 	rows, err := b.db.Query(`SELECT a.id, a.level, a.name, a.names, a.wikidata, a.iso, a.btype, a.blat, a.blon
 		FROM area_box r JOIN areas a ON a.id = r.id
 		WHERE r.minlat <= ?1 AND r.maxlat >= ?1
 		  AND ((r.minlon <= ?2 AND r.maxlon >= ?2) OR (r.minlon <= ?2 + 360 AND r.maxlon >= ?2 + 360))`, lat, lon)
 	if err != nil {
-		return nil, "", err
+		return nil, nil, err
 	}
 	type cand struct {
 		id         int64
@@ -470,13 +471,13 @@ func (b *boundaries) chain(lat, lon float64, lang string) (out []AdminArea, iso 
 		var c cand
 		if err := rows.Scan(&c.id, &c.level, &c.a.Name, &c.names, &c.a.Wikidata, &c.iso, &c.btype, &c.blat, &c.blon); err != nil {
 			rows.Close()
-			return nil, "", err
+			return nil, nil, err
 		}
 		cands = append(cands, c)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return nil, "", err
+		return nil, nil, err
 	}
 	// Finest first; the relation id makes overlapping claims (Crimea)
 	// deterministic.
@@ -487,13 +488,11 @@ func (b *boundaries) chain(lat, lon float64, lang string) (out []AdminArea, iso 
 		return cands[i].id < cands[j].id
 	})
 	x, y := fix(lon), fix(lat)
+	countries := 0
 	for _, c := range cands {
-		if c.level == 2 && iso != "" {
-			continue // one country per point
-		}
 		in, err := b.inside(c.id, x, y)
 		if err != nil {
-			return nil, "", err
+			return nil, nil, err
 		}
 		if !in {
 			continue
@@ -513,7 +512,7 @@ func (b *boundaries) chain(lat, lon float64, lang string) (out []AdminArea, iso 
 				a.Name, a.Lat, a.Lon, a.Wikidata, a.OSM = f.Name, f.Lat, f.Lon, f.Wikidata, f.OSM
 				names = f.Names
 			} else if err != sql.ErrNoRows { // no row: file built against another index; keep the relation's name
-				return nil, "", err
+				return nil, nil, err
 			}
 		}
 		a.NameEn = names["en"]
@@ -521,20 +520,21 @@ func (b *boundaries) chain(lat, lon float64, lang string) (out []AdminArea, iso 
 			a.Name = names[lang]
 		}
 		if c.level == 2 {
-			iso = strings.ToUpper(c.iso.String)
-			if iso == "" {
-				iso = "-" // a country without a code still ends the search
+			countries++
+			if c.iso.String != "" {
+				isos = append(isos, strings.ToUpper(c.iso.String))
+			}
+			if countries > 1 {
+				continue // one country per chain
 			}
 		}
 		out = append(out, a)
 	}
-	if iso == "-" {
-		iso = ""
-	}
-	return out, iso, nil
+	return out, isos, nil
 }
 
-// continent names the continent of a point from its timezone, which follows
+// continent names the continent of a point from its timezone (country: the
+// zone's own, so French Guiana is GF, not FR), which follows
 // geography where a country table cannot: Vladivostok is Asia, Cayenne South
 // America. ponytail: English names only; Hawaii lands in Oceania and all of
 // Istanbul in Europe, as the tz database files them.
