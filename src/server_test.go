@@ -227,13 +227,13 @@ func TestOpenAPI(t *testing.T) {
 	if err := json.Unmarshal(openAPI, &spec); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{"/search", "/reverse", "/nearby", "/timezone", "/version", "/openapi.json"} {
+	for _, p := range []string{"/search", "/reverse", "/nearby", "/timezone", "/boundary", "/version", "/openapi.json", "/docs"} {
 		if spec.Paths[p] == nil {
 			t.Errorf("path %s missing", p)
 		}
 	}
 	b, _ := json.Marshal(Feature{Name: "x", NameEn: "x", Names: map[string]string{"a": "b"}, Country: "x", CountryName: "x",
-		Locality: "x", Matched: &Match{}, Postcode: "x", Admin: []AdminArea{{}}, PlaceName: "x", Wikidata: "x", OSM: "x",
+		Locality: "x", Matched: &Match{}, Postcode: "x", Boundary: "x", Admin: []AdminArea{{}}, PlaceName: "x", Wikidata: "x", OSM: "x",
 		Timezone: "x", DistanceM: 1, Zoom: 1, BBox: &[4]float64{}})
 	var fields map[string]any
 	json.Unmarshal(b, &fields)

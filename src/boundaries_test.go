@@ -107,3 +107,31 @@ func TestPresentPostcode(t *testing.T) {
 		t.Errorf("got name %q postcode %q label %q", f.Name, f.Postcode, f.PlaceName)
 	}
 }
+
+// A square cut into two ways, with a hole and an island in the hole, plus a
+// separate square: two polygons out, the first with one hole, the island a
+// polygon of its own.
+func TestPolygons(t *testing.T) {
+	sq := func(x0, y0, x1, y1 float64) []pt {
+		return []pt{{x0, y0}, {x1, y0}, {x1, y1}, {x0, y1}, {x0, y0}}
+	}
+	outer := sq(0, 0, 10, 10)
+	ways := [][]pt{outer[:3], reversed(outer[2:]), sq(2, 2, 8, 8), sq(4, 4, 6, 6), sq(20, 0, 21, 1)}
+	polys := polygons(stitch(ways))
+	if len(polys) != 3 {
+		t.Fatalf("got %d polygons, want 3", len(polys))
+	}
+	if len(polys[0]) != 2 || len(polys[1]) != 1 || len(polys[2]) != 1 {
+		t.Errorf("rings per polygon: %d %d %d, want 2 1 1", len(polys[0]), len(polys[1]), len(polys[2]))
+	}
+	if signedArea(polys[0][0]) <= 0 || signedArea(polys[0][1]) >= 0 {
+		t.Errorf("winding: exterior must be counter-clockwise, hole clockwise")
+	}
+	if got := stitch([][]pt{outer[:3]}); len(got) != 0 {
+		t.Errorf("an open way must not become a ring: %v", got)
+	}
+	line := []pt{{0, 0}, {1, 0.00001}, {2, 0}, {3, 1}, {4, 0}}
+	if got := simplifyLine(line, 0.001); len(got) != 4 || got[0] != line[0] || got[3] != line[4] {
+		t.Errorf("simplify kept %v, want the ends and the two real corners", got)
+	}
+}

@@ -404,6 +404,75 @@
     }
    }
   },
+  "/boundary": {
+   "get": {
+    "summary": "Outline of an administrative area as GeoJSON",
+    "description": "For drawing an area and zooming to it. `id` is the `boundary` value of a result or of an `admin` entry. Needs boundaries to be served.",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "query",
+      "required": true,
+      "description": "Boundary id: `r` + OSM relation id, e.g. `r1691046`.",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "tolerance",
+      "in": "query",
+      "required": false,
+      "description": "Simplification in metres. Omitted: chosen from the area's size (about 1/2000 of its extent), right for showing the whole area. `0`: full resolution, which is many megabytes for a large country.",
+      "schema": {
+       "type": "number",
+       "minimum": 0
+      }
+     }
+    ],
+    "responses": {
+     "200": {
+      "description": "GeoJSON Feature.",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Boundary"
+        }
+       }
+      }
+     },
+     "400": {
+      "description": "Invalid id or tolerance.",
+      "content": {
+       "text/plain": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "404": {
+      "description": "No such boundary, or no boundaries served.",
+      "content": {
+       "text/plain": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     },
+     "504": {
+      "description": "Timed out.",
+      "content": {
+       "text/plain": {
+        "schema": {
+         "type": "string"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/version": {
    "get": {
     "summary": "Server version and source tag of the served data files",
@@ -567,6 +636,10 @@
       "type": "string",
       "description": "Postcode results only: the code."
      },
+     "boundary": {
+      "type": "string",
+      "description": "Set when the result is itself an administrative area: the id for `GET /boundary`."
+     },
      "admin": {
       "type": "array",
       "items": {
@@ -603,7 +676,7 @@
       },
       "minItems": 4,
       "maxItems": 4,
-      "description": "minLon,minLat,maxLon,maxLat sized to `zoom`; synthetic, not the real extent."
+      "description": "minLon,minLat,maxLon,maxLat. The area's real extent when `boundary` is set; otherwise a box sized to `zoom`, not a real extent."
      }
     }
    },
@@ -674,6 +747,10 @@
      },
      "osm_id": {
       "type": "string"
+     },
+     "boundary": {
+      "type": "string",
+      "description": "Id for `GET /boundary`; absent for the continent."
      }
     }
    },
@@ -702,6 +779,69 @@
       "type": "string",
       "format": "date-time",
       "description": "File time; the only date for files built before the tag existed."
+     }
+    }
+   },
+   "Boundary": {
+    "type": "object",
+    "description": "GeoJSON Feature. For an area across the antimeridian, longitudes continue past 180 in the geometry and the bbox.",
+    "required": [
+     "type",
+     "id",
+     "bbox",
+     "properties",
+     "geometry"
+    ],
+    "properties": {
+     "type": {
+      "type": "string",
+      "enum": [
+       "Feature"
+      ]
+     },
+     "id": {
+      "type": "string"
+     },
+     "bbox": {
+      "type": "array",
+      "items": {
+       "type": "number"
+      },
+      "minItems": 4,
+      "maxItems": 4,
+      "description": "minLon,minLat,maxLon,maxLat: the area's real extent."
+     },
+     "properties": {
+      "type": "object",
+      "properties": {
+       "name": {
+        "type": "string"
+       },
+       "admin_level": {
+        "type": "integer"
+       },
+       "type": {
+        "type": "string"
+       },
+       "wikidata": {
+        "type": "string"
+       }
+      }
+     },
+     "geometry": {
+      "type": "object",
+      "properties": {
+       "type": {
+        "type": "string",
+        "enum": [
+         "MultiPolygon"
+        ]
+       },
+       "coordinates": {
+        "type": "array",
+        "description": "Polygons; each is an exterior ring (counter-clockwise) followed by its holes."
+       }
+      }
      }
     }
    }

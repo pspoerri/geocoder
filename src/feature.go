@@ -21,6 +21,7 @@ type Feature struct {
 	Locality    string            `json:"locality,omitempty"`
 	Matched     *Match            `json:"matched,omitempty"`    // /search only: which value the query hit
 	Postcode    string            `json:"postcode,omitempty"`   // postcode rows only; their name is the place
+	Boundary    string            `json:"boundary,omitempty"`   // set when the result is itself an admin area: id for GET /boundary
 	Admin       []AdminArea       `json:"admin,omitempty"`      // containing areas, finest first, then the continent; needs a boundaries file
 	PlaceName   string            `json:"place_name,omitempty"` // "Name, Locality, Country"; built at query time
 	Alt         string            `json:"-"`                    // localized names + int_name, joined; searched, not shown

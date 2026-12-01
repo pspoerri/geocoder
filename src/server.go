@@ -63,13 +63,23 @@ func serve(args []string) {
 	if err != nil {
 		log.Fatalf("open index %s: %v", *indexPath, err)
 	}
-	if *boundsPath != "" {
+	boundsFile := *indexPath
+	switch {
+	case hasBoundaries(db.DB):
+		// Embedded boundaries were built against this very index; a
+		// separate file may belong to an older one.
+		bounds = &boundaries{db: db.DB, base: db}
+	case *boundsPath != "":
 		// Optional on purpose: a missing file serves without the chain
 		// instead of crash-looping the rollout.
+		boundsFile = *boundsPath
 		if bounds, err = openBoundaries(*boundsPath, db); err != nil {
 			log.Printf("boundaries unavailable (%v); serving without the admin chain", err)
 			bounds = nil
 		}
+	}
+	if bounds != nil {
+		log.Printf("boundaries from %s", boundsFile)
 	}
 	tzCountry = zoneCountry()
 	if countryNames, err = LoadCountryNames(db); err != nil {
@@ -80,10 +90,11 @@ func serve(args []string) {
 	http.HandleFunc("/", indexHandler)
 	version := map[string]map[string]string{"server": {"version": version}, "index": fileMeta(db.DB, *indexPath)}
 	if bounds != nil {
-		version["boundaries"] = fileMeta(bounds.db, *boundsPath)
+		version["boundaries"] = fileMeta(bounds.db, boundsFile)
 	}
 	http.HandleFunc("/version", versionHandler(version))
 	http.HandleFunc("/timezone", timezoneHandler)
+	http.HandleFunc("/boundary", boundaryHandler)
 	http.HandleFunc("/docs", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		w.Write(docsHTML)
@@ -460,6 +471,7 @@ func present(f *Feature, lang string) {
 	// Not for continents and seas: "Europe, Germany" is just where the
 	// label node sits.
 	point := f.Type != "continent" && f.Type != "sea"
+	var extent *[4]float64
 	// A river or a range is indexed at the mean of its course; the commune
 	// under that point says nothing about it.
 	local := point && f.Type != "river" && f.Type != "range" && f.Type != "desert"
@@ -474,8 +486,13 @@ func present(f *Feature, lang string) {
 		for _, a := range chain {
 			if a.OSM == f.OSM {
 				// The feature is this area: it is not inside itself, nor
-				// inside the commune its label happens to stand in.
+				// inside the commune its label happens to stand in. The
+				// finest such area (Paris the commune, not the department)
+				// lends its outline and real extent.
 				f.Admin = nil
+				if f.Boundary == "" {
+					f.Boundary, extent = a.Boundary, &a.box
+				}
 				continue
 			}
 			if n := len(f.Admin); n > 0 && f.Admin[n-1].OSM == a.OSM {
@@ -519,6 +536,10 @@ func present(f *Feature, lang string) {
 		f.PlaceName = f.Postcode + " " + f.PlaceName
 	}
 	f.setZoomBBox()
+	if extent != nil {
+		box := *extent
+		f.BBox = &box // the area's real extent instead of the box guessed from its type
+	}
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

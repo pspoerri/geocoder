@@ -15,6 +15,7 @@ import (
 	"database/sql"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"flag"
 	"log"
 	"net/url"
@@ -178,9 +179,13 @@ func buildBoundaries(args []string) {
 	in := fs.String("in", "", "located .osm.pbf (same input as build)")
 	out := fs.String("out", "boundaries.sqlite", "boundaries file to write")
 	indexPath := fs.String("index", "", "index file; links each area to its row there")
+	embed := fs.Bool("embed", false, "also copy the boundaries into the -index file, which then needs no separate file")
 	fs.Parse(args)
 	if *in == "" {
 		log.Fatal("boundaries: -in is required")
+	}
+	if *embed && *indexPath == "" {
+		log.Fatal("boundaries: -embed needs -index")
 	}
 	var base *Index
 	if *indexPath != "" {
@@ -188,14 +193,12 @@ func buildBoundaries(args []string) {
 		if base, err = OpenReadOnlyIndex(*indexPath); err != nil {
 			log.Fatalf("open index: %v", err)
 		}
-		defer base.Close()
 	}
 	os.Remove(*out)
 	db, err := sql.Open("sqlite", *out)
 	if err != nil {
 		log.Fatal(err)
 	}
-	defer db.Close()
 	db.SetMaxOpenConns(1)
 	if _, err := db.Exec(`PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF;` + boundarySchema); err != nil {
 		log.Fatal(err)
@@ -295,6 +298,47 @@ func buildBoundaries(args []string) {
 	// Ways only referenced by skipped areas stay in the file; they are few.
 	log.Printf("boundaries: wrote %d areas (%d linked to an index row), skipped %d with an open outline -> %s",
 		len(areas)-open, linked, open, *out)
+	if err := db.Close(); err != nil {
+		log.Fatal(err)
+	}
+	if base != nil {
+		base.Close()
+	}
+	if *embed {
+		if err := embedBoundaries(*indexPath, *out); err != nil {
+			log.Fatalf("boundaries: embed: %v", err)
+		}
+		log.Printf("boundaries: embedded into %s", *indexPath)
+	}
+}
+
+// embedBoundaries copies a boundaries file's tables into the index file, so
+// one upload carries both and they cannot drift apart. The index keeps its
+// own meta table. Not while the index is being served.
+func embedBoundaries(indexPath, side string) error {
+	db, err := sql.Open("sqlite", indexPath)
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1) // ATTACH is per connection
+	for _, q := range []string{
+		`ATTACH DATABASE '` + strings.ReplaceAll(side, "'", "''") + `' AS b`,
+		// "main.": an unqualified name would fall through to the attached
+		// file and drop the tables we are about to copy.
+		`DROP TABLE IF EXISTS main.ways; DROP TABLE IF EXISTS main.areas; DROP TABLE IF EXISTS main.area_ways; DROP TABLE IF EXISTS main.area_box`,
+		boundarySchema,
+		`INSERT INTO ways SELECT * FROM b.ways`,
+		`INSERT INTO areas SELECT * FROM b.areas`,
+		`INSERT INTO area_ways SELECT * FROM b.area_ways`,
+		`INSERT INTO area_box SELECT * FROM b.area_box`,
+		`DETACH DATABASE b`,
+	} {
+		if _, err := db.Exec(q); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // areaBox returns minlat, maxlat, minlon, maxlon (fixed-point; maxlon may
@@ -400,6 +444,9 @@ type AdminArea struct {
 	Lon        float64 `json:"lon,omitempty"`
 	Wikidata   string  `json:"wikidata,omitempty"`
 	OSM        string  `json:"osm_id,omitempty"`
+	Boundary   string  `json:"boundary,omitempty"` // id for GET /boundary: the OSM relation, "r" + id
+
+	box [4]float64 // minLon, minLat, maxLon, maxLat: the area's real extent
 }
 
 type boundaries struct {
@@ -424,13 +471,18 @@ func openBoundaries(path string, base *Index) (*boundaries, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(4)
-	var n int
-	if err := db.QueryRow(`SELECT count(*) FROM areas`).Scan(&n); err != nil {
+	if !hasBoundaries(db) {
 		db.Close()
-		return nil, err
+		return nil, errors.New("no boundary tables in " + path)
 	}
-	log.Printf("boundaries: %d areas from %s", n, path)
 	return &boundaries{db: db, base: base}, nil
+}
+
+// hasBoundaries reports whether a database carries the boundary tables: a
+// boundaries file, or an index they were embedded into.
+func hasBoundaries(db *sql.DB) bool {
+	var n int
+	return db.QueryRow(`SELECT count(*) FROM areas`).Scan(&n) == nil && n > 0
 }
 
 // inside reports whether the point (fixed-point) lies in the area.
@@ -458,7 +510,8 @@ func (b *boundaries) inside(area, x, y int64) (bool, error) {
 // when the file links one (so it carries that row's names and position), else
 // the boundary relation's own name.
 func (b *boundaries) chain(lat, lon float64, lang, country string) (out []AdminArea, isos []string, err error) {
-	rows, err := b.db.Query(`SELECT a.id, a.level, a.name, a.names, a.wikidata, a.iso, a.btype, a.blat, a.blon
+	rows, err := b.db.Query(`SELECT a.id, a.level, a.name, a.names, a.wikidata, a.iso, a.btype, a.blat, a.blon,
+			r.minlon, r.minlat, r.maxlon, r.maxlat
 		FROM area_box r JOIN areas a ON a.id = r.id
 		WHERE r.minlat <= ?1 AND r.maxlat >= ?1
 		  AND ((r.minlon <= ?2 AND r.maxlon >= ?2) OR (r.minlon <= ?2 + 360 AND r.maxlon >= ?2 + 360))`, lat, lon)
@@ -476,7 +529,8 @@ func (b *boundaries) chain(lat, lon float64, lang, country string) (out []AdminA
 	var cands []cand
 	for rows.Next() {
 		var c cand
-		if err := rows.Scan(&c.id, &c.level, &c.a.Name, &c.names, &c.a.Wikidata, &c.iso, &c.btype, &c.blat, &c.blon); err != nil {
+		if err := rows.Scan(&c.id, &c.level, &c.a.Name, &c.names, &c.a.Wikidata, &c.iso, &c.btype, &c.blat, &c.blon,
+			&c.a.box[0], &c.a.box[1], &c.a.box[2], &c.a.box[3]); err != nil {
 			rows.Close()
 			return nil, nil, err
 		}
@@ -509,6 +563,7 @@ func (b *boundaries) chain(lat, lon float64, lang, country string) (out []AdminA
 		}
 		a := c.a
 		a.Type, a.AdminLevel, a.OSM = levelType(c.level), c.level, osmID("r", c.id)
+		a.Boundary = a.OSM
 		var names map[string]string
 		if c.names.String != "" {
 			json.Unmarshal([]byte(c.names.String), &names)

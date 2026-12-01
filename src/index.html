@@ -37,7 +37,7 @@
 <p class="hint"><a href="/docs">API documentation</a> · <a href="/openapi.json">openapi.json</a></p>
 
 <div id="map"></div>
-<p class="hint">Results are shown on the map; hover a row or a marker to see which belongs to which, click a marker to keep its details open, click anywhere else on the map to reverse-geocode that point.</p>
+<p class="hint">Results are shown on the map; hover a row or a marker to see which belongs to which, click a marker to keep its details open (the areas listed there can be drawn on the map), click anywhere else on the map to reverse-geocode that point.</p>
 
 <fieldset>
   <legend>/search</legend>
@@ -93,13 +93,28 @@ function details(r) {
   return `<b>${esc(r.name)}</b> <span class="hint">${esc(r.type)}</span><table class="det">` +
     line('label', esc(r.place_name || '')) +
     line('postcode', esc(r.postcode || '')) +
-    line('in', (r.admin || []).map(a => esc(a.name)).join(' › ')) +
+    line('outline', r.boundary ? `<a onclick="area('${esc(r.boundary)}')">show ${esc(r.name)}</a>` : '') +
+    line('in', (r.admin || []).map(a => a.boundary ? `<a onclick="area('${esc(a.boundary)}')">${esc(a.name)}</a>` : esc(a.name)).join(' › ')) +
     line('position', `${r.lat.toFixed(5)}, ${r.lon.toFixed(5)}`) +
     line('importance', (+r.importance).toFixed(3)) +
     line('timezone', esc(r.timezone || '')) +
     line('osm', kind ? `<a href="https://www.openstreetmap.org/${kind}/${esc(r.osm_id.slice(1))}" target="_blank" rel="noopener">${esc(r.osm_id)}</a>` : '') +
     line('wikidata', r.wikidata ? `<a href="https://www.wikidata.org/wiki/${esc(r.wikidata)}" target="_blank" rel="noopener">${esc(r.wikidata)}</a>` : '') +
     '</table>';
+}
+
+// area draws an administrative area's outline (GET /boundary, simplified for
+// its size by default) and zooms to its real extent.
+async function area(id) {
+  if (!map) return;
+  const f = await getJSON(`/boundary?id=${encodeURIComponent(id)}`);
+  if (map.getSource('area')) map.getSource('area').setData(f);
+  else {
+    map.addSource('area', { type: 'geojson', data: f });
+    map.addLayer({ id: 'area-fill', type: 'fill', source: 'area', paint: { 'fill-color': '#06c', 'fill-opacity': 0.12 } });
+    map.addLayer({ id: 'area-line', type: 'line', source: 'area', paint: { 'line-color': '#06c', 'line-width': 2 } });
+  }
+  map.fitBounds([[f.bbox[0], f.bbox[1]], [f.bbox[2], f.bbox[3]]], { padding: 40 });
 }
 
 // One popup for the whole map: it follows the hovered row or marker, and a

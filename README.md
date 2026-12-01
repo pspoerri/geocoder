@@ -167,6 +167,19 @@ source tag of each data file: `file`,
 `data_timestamp` (when the OSM data was current), `built_at` and `source`.
 Files built before the tag existed report `file_modified` only.
 
+A result that is itself an administrative area carries `boundary` (the same
+id each `admin` entry has) and its real extent in `bbox`.
+`GET /boundary?id=r1691046` returns that area as a GeoJSON MultiPolygon with
+its `bbox`, for drawing it and zooming to it. The outline is simplified to
+suit the area's size by default (Russia: 129 kB); `tolerance=<metres>` sets
+it explicitly and `tolerance=0` gives full resolution (Russia: 4.3 MB). An
+area across the antimeridian has longitudes past 180.
+
+`geocoder boundaries … -embed` also copies the boundaries into the `-index`
+file, which then needs no `-boundaries` file: one upload carries both and
+they cannot drift apart. Embedded boundaries win over a separate file. The
+price is that a boundaries-only fix then means re-uploading the whole index.
+
 A `postcode` result is named after its place (`name: "Zürich"`) and carries
 the code in `postcode`; its `place_name` reads "8001 Zürich, Switzerland".
 
