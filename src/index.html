@@ -24,6 +24,8 @@
   .hint { color: #999; font-size: 12px; }
   tr.hi td { background: #fff3c4; }
   .maplibregl-marker.hi { filter: hue-rotate(150deg) saturate(2.5); z-index: 5; }
+  table.det { width: auto; margin-top: .3rem; font-size: 12px; }
+  table.det th, table.det td { border: 0; padding: 1px 8px 1px 0; white-space: normal; vertical-align: top; }
   #map { height: 420px; border: 1px solid #ddd; border-radius: 8px; margin: 0 0 1.2rem; }
 </style>
 <!-- Pinned and integrity-checked: the only third-party code on this page. -->
@@ -35,7 +37,7 @@
 <p class="hint"><a href="/docs">API documentation</a> · <a href="/openapi.json">openapi.json</a></p>
 
 <div id="map"></div>
-<p class="hint">Results are shown on the map; hover a row or a marker to see which belongs to which, click the map to reverse-geocode that point.</p>
+<p class="hint">Results are shown on the map; hover a row or a marker to see which belongs to which, click a marker to keep its details open, click anywhere else on the map to reverse-geocode that point.</p>
 
 <fieldset>
   <legend>/search</legend>
@@ -78,30 +80,65 @@ let map, markers = [], shownRows = [];
 if (window.maplibregl) {
   map = new maplibregl.Map({ container: 'map', style: 'https://tiles.rsp.li/styles/white.json', center: [8.54, 47.37], zoom: 3 });
   map.addControl(new maplibregl.NavigationControl());
-  map.on('click', e => reverse(+e.lngLat.lat.toFixed(6), +e.lngLat.lng.toFixed(6)));
+  map.on('click', e => {
+    if (e.originalEvent.target.closest('.maplibregl-marker, .maplibregl-popup')) return; // a result, not a new point
+    reverse(+e.lngLat.lat.toFixed(6), +e.lngLat.lng.toFixed(6));
+  });
 } else $('#map').textContent = 'The map library did not load.';
 
+// details is the popup body for one result. Everything from OSM is escaped.
+function details(r) {
+  const kind = { n: 'node', w: 'way', r: 'relation' }[(r.osm_id || '')[0]];
+  const line = (k, v) => v ? `<tr><th>${k}</th><td>${v}</td></tr>` : '';
+  return `<b>${esc(r.name)}</b> <span class="hint">${esc(r.type)}</span><table class="det">` +
+    line('label', esc(r.place_name || '')) +
+    line('postcode', esc(r.postcode || '')) +
+    line('in', (r.admin || []).map(a => esc(a.name)).join(' › ')) +
+    line('position', `${r.lat.toFixed(5)}, ${r.lon.toFixed(5)}`) +
+    line('importance', (+r.importance).toFixed(3)) +
+    line('timezone', esc(r.timezone || '')) +
+    line('osm', kind ? `<a href="https://www.openstreetmap.org/${kind}/${esc(r.osm_id.slice(1))}" target="_blank" rel="noopener">${esc(r.osm_id)}</a>` : '') +
+    line('wikidata', r.wikidata ? `<a href="https://www.wikidata.org/wiki/${esc(r.wikidata)}" target="_blank" rel="noopener">${esc(r.wikidata)}</a>` : '') +
+    '</table>';
+}
+
+// One popup for the whole map: it follows the hovered row or marker, and a
+// click on a marker pins it there until that marker is clicked again.
+let shownData = [], pinned = -1;
+const pop = map && new maplibregl.Popup({ closeButton: false, closeOnClick: false, offset: 34, maxWidth: '340px' });
+function popup(i) {
+  const r = shownData[i];
+  r ? pop.setLngLat([r.lon, r.lat]).setHTML(details(r)).addTo(map) : pop.remove();
+}
+
 // hover ties a table row to its marker, from either side: the row is tinted,
-// the marker recoloured and its label opened.
+// the marker recoloured and its details opened.
 function hover(i, on) {
   shownRows[i]?.classList.toggle('hi', on);
-  const m = markers[i];
-  if (!m) return;
-  m.getElement().classList.toggle('hi', on);
-  on ? m.getPopup().addTo(map) : m.getPopup().remove();
+  markers[i]?.getElement().classList.toggle('hi', on);
+  popup(on ? i : pinned);
 }
 
 // show puts the rows of the table just rendered into `out` on the map.
 function show(rows, out) {
   if (!map) return;
   markers.forEach(m => m.remove());
-  markers = rows.map(r => new maplibregl.Marker().setLngLat([r.lon, r.lat])
-    .setPopup(new maplibregl.Popup({ closeButton: false }).setText(r.place_name || r.name)).addTo(map)); // setText: names come from OSM
+  markers = rows.map(r => new maplibregl.Marker().setLngLat([r.lon, r.lat]).addTo(map));
+  shownData = rows;
+  pinned = -1;
+  popup(-1);
   shownRows = [...out.querySelectorAll('tbody tr')];
-  rows.forEach((_, i) => [shownRows[i], markers[i].getElement()].forEach(el => {
-    el.onmouseenter = () => hover(i, true);
-    el.onmouseleave = () => hover(i, false);
-  }));
+  rows.forEach((_, i) => {
+    const el = markers[i].getElement();
+    el.style.cursor = 'pointer';
+    // A click on a marker shows that result; it must not reach the map,
+    // whose click means "reverse-geocode here".
+    el.onclick = e => { e.stopPropagation(); pinned = pinned === i ? -1 : i; popup(pinned); };
+    [shownRows[i], el].forEach(x => {
+      x.onmouseenter = () => hover(i, true);
+      x.onmouseleave = () => hover(i, false);
+    });
+  });
   if (rows.length === 1 && rows[0].bbox) {
     const b = rows[0].bbox;
     map.fitBounds([[b[0], b[1]], [b[2], b[3]]]);
