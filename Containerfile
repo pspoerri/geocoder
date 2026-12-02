@@ -17,4 +17,4 @@ ENTRYPOINT ["/geocoder"]
 # The -vN suffix is the index compatibility version: bump it when a release
 # needs a rebuilt index. Upload /data/geocoder-vN.sqlite first, then tag the
 # release; the rollout switches binary and index together.
-CMD ["serve", "-addr", ":9008", "-index", "/data/geocoder-v4.sqlite"]
+CMD ["serve", "-addr", ":9008", "-metrics-addr", ":9090", "-index", "/data/geocoder-v4.sqlite"]

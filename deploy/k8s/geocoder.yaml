@@ -29,6 +29,10 @@ spec:
   template:
     metadata:
       labels: {app: geocoder}
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9090"
+        prometheus.io/path: /metrics
     spec:
       securityContext:
         runAsNonRoot: true
@@ -40,6 +44,7 @@ spec:
           image: geocoder
           ports:
             - {name: http, containerPort: 9008}
+            - {name: metrics, containerPort: 9090}   # not in the Service: cluster-internal scrape only
           # No liveness probe / memory limit: startup on the planet index is
           # slow and the opener uses up to ~4 GB of SQLite page cache.
           readinessProbe:

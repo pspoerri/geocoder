@@ -557,7 +557,7 @@
     "properties": {
      "name": {
       "type": "string",
-      "description": "Local name, or the `lang` translation. For a postcode result: the place it belongs to."
+      "description": "Local name, or the `lang` translation. On /search without `lang`, the name the query spelled out in full when that is a translation or an alt_name/official_name (`lake geneva` → \"Lake Geneva\", not \"Le Léman\"). For a postcode result: the place it belongs to."
      },
      "name_en": {
       "type": "string"
@@ -693,6 +693,7 @@
       "enum": [
        "name",
        "names",
+       "alt_name",
        "iata",
        "postcode"
       ]

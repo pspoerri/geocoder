@@ -51,6 +51,7 @@ func serve(args []string) {
 	addr := fs.String("addr", ":8080", "listen address")
 	indexPath := fs.String("index", "geocoder.sqlite", "index file")
 	boundsPath := fs.String("boundaries", "", "boundaries file (optional); adds the admin chain to results")
+	metricsAddr := fs.String("metrics-addr", "", "listen address for Prometheus /metrics (optional), apart from the public API")
 	fs.Parse(args)
 
 	var err error
@@ -107,8 +108,16 @@ func serve(args []string) {
 	http.HandleFunc("/reverse", reverseHandler(db))
 	http.HandleFunc("/nearby", nearbyHandler(db))
 
+	if *metricsAddr != "" {
+		// Its own listener: the ingress routes only -addr, so the
+		// numbers stay internal.
+		go func() {
+			log.Printf("metrics on %s/metrics", *metricsAddr)
+			log.Fatal(http.ListenAndServe(*metricsAddr, http.HandlerFunc(metricsHandler)))
+		}()
+	}
 	log.Printf("listening on %s", *addr)
-	log.Fatal(http.ListenAndServe(*addr, cors(gzipped(http.DefaultServeMux))))
+	log.Fatal(http.ListenAndServe(*addr, instrumented(cors(gzipped(http.DefaultServeMux)))))
 }
 
 // indexHandler serves the debug page at "/" (the catch-all pattern), 404 for
@@ -255,11 +264,30 @@ func searchHandler(db *Index) http.HandlerFunc {
 		for i := range res {
 			res[i].Matched = matchOf(&res[i], q)
 			present(&res[i], lang)
+			showMatchedName(&res[i], q, lang)
 		}
 		if res == nil {
 			res = []Feature{} // no match → [], not null
 		}
+		if len(res) == 0 {
+			countEmptySearch()
+		}
 		writeJSON(w, res)
+	}
+}
+
+// showMatchedName shows the name the caller searched for: "lake geneva"
+// answers "Lake Geneva", not the local "Le Léman". Only when that name is
+// the whole query (a trailing country aside) and no ?lang= asked for another;
+// a prefix hit could be any of a dozen translations. ponytail: exact only.
+func showMatchedName(f *Feature, q, lang string) {
+	m := f.Matched
+	if lang != "" || m == nil || (m.Field != "names" && m.Field != "alt_name") {
+		return
+	}
+	if v, k := foldKey(m.Value), foldKey(q); k == v || strings.HasPrefix(k, v+" ") {
+		f.Name = m.Value
+		f.setPlaceName()
 	}
 }
 

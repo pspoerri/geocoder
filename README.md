@@ -155,9 +155,17 @@ Areas whose outline does not close up are left out, and the server runs
 without the chain when the file is missing.
 
 On `/search`, each result has `matched`: which stored value the query hit —
-`{"field": "name" | "names" | "iata" | "postcode", "value": …, "langs": […]}`
-(`langs` for `names`: the languages carrying that value). It is absent when
-the hit was on something else (`int_name`, an ae/oe/ue spelling).
+`{"field": "name" | "names" | "alt_name" | "iata" | "postcode", "value": …, "langs": […]}`
+(`langs` for `names`: the languages carrying that value; `alt_name` covers
+OSM's `alt_name` and `official_name`, plain and per language). It is absent
+when the hit was on something else (`int_name`, an ae/oe/ue spelling).
+Without `lang=`, a result whose translation or alt name the query spells out
+in full is shown under that name: `lake geneva` answers "Lake Geneva" and
+`lac léman` "Lac Léman" for the lake OSM names "Le Léman". A prefix hit keeps
+the local name.
+
+`alt_name` and `official_name` values (indexes built after v4) are searched like the
+translations and count as an exact name: `lac léman` finds Lake Geneva.
 
 `GET /openapi.json` is the OpenAPI 3.1 description of every endpoint and
 response field. `GET /docs` renders it as a page.
@@ -192,6 +200,14 @@ curl 'localhost:8080/search?q=bahnhofstrasse+1+zürich&limit=5'
 curl 'localhost:8080/reverse?lat=47.37&lon=8.54'
 curl 'localhost:8080/timezone?lat=47.37&lon=8.54'
 ```
+
+`-metrics-addr :9090` serves Prometheus metrics at `/metrics` on a separate
+port (the ingress only routes the API port): `geocoder_requests_total{path,
+code,client}` (`client` is the calling site's host when it is one of the CORS
+domains, `none` without an `Origin` header, `other` otherwise),
+`geocoder_request_duration_seconds{path}` and `geocoder_search_empty_total`.
+Preflights and the readiness probe are not counted. Responses are cacheable
+for an hour, so a browser repeating a query is counted once.
 
 ## Deploy (Kubernetes + Flux)
 

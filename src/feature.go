@@ -24,7 +24,8 @@ type Feature struct {
 	Boundary    string            `json:"boundary,omitempty"`   // set when the result is itself an admin area: id for GET /boundary
 	Admin       []AdminArea       `json:"admin,omitempty"`      // containing areas, finest first, then the continent; needs a boundaries file
 	PlaceName   string            `json:"place_name,omitempty"` // "Name, Locality, Country"; built at query time
-	Alt         string            `json:"-"`                    // localized names + int_name, joined; searched, not shown
+	Alt         string            `json:"-"`                    // localized names + int_name + AltNames, joined; searched, not shown
+	AltNames    []string          `json:"-"`                    // alt_name/official_name values; stored in names under altNamesKey
 	Wikidata    string            `json:"wikidata,omitempty"`   // Wikidata QID (e.g. Q243); a stable cross-rebuild key
 	OSM         string            `json:"osm_id,omitempty"`     // OSM id, "n"/"w" + numeric id; stable cross-rebuild key
 	Timezone    string            `json:"timezone,omitempty"`
@@ -36,7 +37,7 @@ type Feature struct {
 // Match says which value of a /search result the query hit, so a client can
 // decide what to show ("Munich" for München, the code for a postcode).
 type Match struct {
-	Field string   `json:"field"`           // name | names | iata | postcode
+	Field string   `json:"field"`           // name | names | alt_name | iata | postcode
 	Value string   `json:"value"`           // the matched value as stored
 	Langs []string `json:"langs,omitempty"` // field "names": the languages carrying that value
 }
@@ -81,12 +82,33 @@ func matchToks(f *Feature, toks []string) *Match {
 	if code := f.Names["iata"]; code != "" && hit(code) {
 		return &Match{Field: "iata", Value: code}
 	}
+	q := strings.Join(toks, " ")
+	// The exact one if there is one, else the alphabetically first, so the
+	// answer (now also the displayed name) does not depend on map order —
+	// also when several spellings fold to the query (Pékin, Pekín, Pekin).
+	better := func(v, best string) bool {
+		if ve, be := foldKey(v) == q, foldKey(best) == q; ve != be {
+			return ve
+		}
+		return v < best
+	}
 	var best string
 	for _, v := range f.Names {
-		// The exact one if there is one, else the alphabetically first, so
-		// the answer does not depend on map order.
-		if hit(v+" "+f.Locality) && (best == "" || foldKey(v) == strings.Join(toks, " ") && foldKey(best) != foldKey(v) || foldKey(best) != strings.Join(toks, " ") && v < best) {
+		if hit(v+" "+f.Locality) && (best == "" || better(v, best)) {
 			best = v
+		}
+	}
+	if best == "" || foldKey(best) != q {
+		// An alt_name/official_name ("Lac Léman") when it fits better: it
+		// is the exact one, or no language name was hit at all.
+		var alt string
+		for _, v := range f.AltNames {
+			if hit(v+" "+f.Locality) && (alt == "" || better(v, alt)) {
+				alt = v
+			}
+		}
+		if alt != "" && (best == "" || foldKey(alt) == q) {
+			return &Match{Field: "alt_name", Value: alt}
 		}
 	}
 	if best == "" {

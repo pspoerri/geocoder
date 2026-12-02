@@ -7,6 +7,7 @@ import (
 	"os"
 	"regexp"
 	"runtime"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -150,6 +151,34 @@ func localizedNames(tags map[string]string, primary string) (map[string]string, 
 	return names, strings.Join(alts, " ")
 }
 
+// altNameKey matches the other names a feature goes by: alt_name and
+// official_name, plain or per language (alt_name:fr = "Lac Léman;Lac de Genève").
+var altNameKey = regexp.MustCompile(`^(alt|official)_name(:[a-z]{2,3}([_-][A-Za-z]+)*)?$`)
+
+// altNames gathers alt_name/official_name values (";"-separated in OSM),
+// minus the primary and the name:<lang> values already searchable, deduped
+// by folded spelling and sorted so the stored row is deterministic.
+func altNames(tags map[string]string, primary string, names map[string]string) []string {
+	seen := map[string]bool{foldKey(primary): true}
+	for _, v := range names {
+		seen[foldKey(v)] = true
+	}
+	var out []string
+	for k, v := range tags {
+		if !altNameKey.MatchString(k) {
+			continue
+		}
+		for _, a := range strings.Split(v, ";") {
+			if a = strings.TrimSpace(a); a != "" && !seen[foldKey(a)] {
+				seen[foldKey(a)] = true
+				out = append(out, a)
+			}
+		}
+	}
+	slices.Sort(out)
+	return out
+}
+
 // namedFeature builds the row for a named, classified OSM object of type typ
 // at a point; nodes, ways and relations differ only in where the point and the
 // id come from.
@@ -171,11 +200,15 @@ func namedFeature(tags map[string]string, typ string, lat, lon float64, id strin
 		names["iata"] = code
 		alt = strings.TrimSpace(alt + " " + code)
 	}
+	alts := altNames(tags, name, names)
+	if len(alts) > 0 {
+		alt = strings.TrimSpace(alt + " " + strings.Join(alts, " "))
+	}
 	return Feature{
 		Name: name, NameEn: names["en"], Names: names, Type: typ, Lat: lat, Lon: lon,
 		Importance: importance(typ, atoi(tags["population"])),
 		Country:    tags["addr:country"], Locality: tags["addr:city"],
-		Alt: alt, Wikidata: ownWikidata(tags), OSM: id,
+		Alt: alt, AltNames: alts, Wikidata: ownWikidata(tags), OSM: id,
 	}, true
 }
 

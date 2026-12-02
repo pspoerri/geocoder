@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"math"
 	"net/url"
 	"path/filepath"
@@ -159,8 +160,16 @@ func InsertFeatures(db *sql.DB, feats []Feature) error {
 	defer stmt.Close()
 	for _, f := range feats {
 		var names string
-		if len(f.Names) > 0 {
-			b, _ := json.Marshal(f.Names)
+		if len(f.Names) > 0 || len(f.AltNames) > 0 {
+			m := f.Names
+			if len(f.AltNames) > 0 {
+				m = maps.Clone(f.Names)
+				if m == nil {
+					m = map[string]string{}
+				}
+				m[altNamesKey] = strings.Join(f.AltNames, ";")
+			}
+			b, _ := json.Marshal(m)
 			names = string(b)
 		}
 		if _, err := stmt.Exec(f.Name, f.Type, f.Lat, f.Lon, f.Importance, f.Country, f.Locality, f.Alt, names, f.Wikidata, f.OSM); err != nil {
@@ -410,8 +419,23 @@ func scanFeature(s rowScanner) (Feature, error) {
 	if names != "" {
 		json.Unmarshal([]byte(names), &f.Names)
 		f.NameEn = f.Names["en"]
+		f.AltNames = liftAltNames(f.Names)
 	}
 	return f, nil
+}
+
+// altNamesKey holds a row's alt_name/official_name values, ";"-joined, in
+// the names JSON column: no schema change, and older binaries just see one
+// more entry. It is not a language, so readers lift it out of the map.
+const altNamesKey = "alt_name"
+
+func liftAltNames(names map[string]string) []string {
+	v, ok := names[altNamesKey]
+	if !ok {
+		return nil
+	}
+	delete(names, altNamesKey)
+	return strings.Split(v, ";")
 }
 
 // SearchQuery is the input to Search. Center and BBox are optional spatial
@@ -632,6 +656,11 @@ func searchPass(ctx context.Context, db *Index, sq SearchQuery, text, cc string,
 				return true
 			}
 		}
+		for _, n := range f.AltNames {
+			if slices.Contains(want, foldKey(n)) {
+				return true
+			}
+		}
 		return false
 	}
 	probe, _ := searchRows(ctx, db, in(namePhrase(text)), sq, 100, false)
@@ -648,8 +677,8 @@ func sameFeature(a, b Feature) bool {
 	if a.Wikidata != "" && a.Wikidata == b.Wikidata {
 		return true
 	}
-	if foldName(a.Name) != foldName(b.Name) {
-		return false
+	if foldName(a.Name) != foldName(b.Name) && !hasAltName(a, b.Name) && !hasAltName(b, a.Name) {
+		return false // "Zürich Hauptbahnhof" (alt_name "Zürich HB") is the same name as "Zürich HB"
 	}
 	if a.Locality != "" && b.Locality != "" && a.Locality != b.Locality {
 		return false // e.g. same-named streets in adjacent villages
@@ -657,6 +686,10 @@ func sameFeature(a, b Feature) bool {
 	dy := (a.Lat - b.Lat) * 111
 	dx := (a.Lon - b.Lon) * 111 * math.Cos(a.Lat*math.Pi/180)
 	return dy*dy+dx*dx < 5*5
+}
+
+func hasAltName(f Feature, name string) bool {
+	return slices.ContainsFunc(f.AltNames, func(a string) bool { return foldName(a) == foldName(name) })
 }
 
 // namePhrase builds an FTS5 column-scoped phrase that matches features whose
@@ -1023,6 +1056,7 @@ func LoadCountryNames(db *Index) (map[string]map[string]string, error) {
 		nm := map[string]string{}
 		if names != "" {
 			json.Unmarshal([]byte(names), &nm)
+			liftAltNames(nm) // alt names are not country-filter words
 		}
 		nm[""] = name
 		m[cc] = nm

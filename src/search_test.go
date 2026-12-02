@@ -395,6 +395,15 @@ func TestSearchCollapsesDuplicates(t *testing.T) {
 	if len(res) != 2 {
 		t.Fatalf("same-named streets in different localities must both survive, got %v", res)
 	}
+
+	// One station mapped twice, once under its alt_name.
+	db = indexOf(t, []Feature{
+		{Name: "Zürich Hauptbahnhof", Alt: "Zürich HB", AltNames: []string{"Zürich HB"}, Type: "poi", Lat: 47.3779, Lon: 8.5403, Importance: 0.61, OSM: "n1"},
+		{Name: "Zürich HB", Type: "poi", Lat: 47.3782, Lon: 8.5401, Importance: 0.5, OSM: "n2"},
+	})
+	if res, _ = Search(context.Background(), NewIndex(db), SearchQuery{Text: "zürich hb", Limit: 10}); len(res) != 1 || res[0].OSM != "n1" {
+		t.Fatalf("alt-name duplicate must collapse into n1, got %v", res)
+	}
 }
 
 // ?type= on /search restricts results to the listed feature types, so
