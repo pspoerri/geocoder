@@ -26,6 +26,7 @@ type Feature struct {
 	PlaceName   string            `json:"place_name,omitempty"` // "Name, Locality, Country"; built at query time
 	Alt         string            `json:"-"`                    // localized names + int_name + AltNames, joined; searched, not shown
 	AltNames    []string          `json:"-"`                    // alt_name/official_name values; stored in names under altNamesKey
+	Cat         string            `json:"-"`                    // OSM category values, space-joined ("library"); FTS column cat
 	Wikidata    string            `json:"wikidata,omitempty"`   // Wikidata QID (e.g. Q243); a stable cross-rebuild key
 	OSM         string            `json:"osm_id,omitempty"`     // OSM id, "n"/"w" + numeric id; stable cross-rebuild key
 	Timezone    string            `json:"timezone,omitempty"`

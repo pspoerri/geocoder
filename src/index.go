@@ -34,6 +34,7 @@ type Index struct {
 	notable bool // features_notable partial btree (importance > 0.2) exists → nearby fast path below 0.3 too
 	ordered bool // user_version >= 2: rowids descend by importance → capped search
 	hasOSM  bool // osm column exists → stable ids in responses, /nearby ?exclude=
+	hasCat  bool // cat column exists → category words ("bibliothek") reach amenity=library
 }
 
 // NewIndex wraps an opened database, probing for the optional b-tree indexes
@@ -48,6 +49,9 @@ func NewIndex(db *sql.DB) *Index {
 	var n int
 	if db.QueryRow(`SELECT count(*) FROM pragma_table_info('features') WHERE name = 'osm'`).Scan(&n) == nil {
 		idx.hasOSM = n > 0
+	}
+	if db.QueryRow(`SELECT count(*) FROM pragma_table_info('features') WHERE name = 'cat'`).Scan(&n) == nil {
+		idx.hasCat = n > 0
 	}
 	rows, err := db.Query(`SELECT name FROM sqlite_schema
 		WHERE type='index' AND name IN ('features_type_loc','features_prominent','features_notable')`)
@@ -127,16 +131,17 @@ const featuresDDL = `(
   alt        TEXT,
   names      TEXT, -- JSON map of name:<lang> tags; "" when none
   wikidata   TEXT,
-  osm        TEXT -- "n"/"w" + OSM id; stable across rebuilds, unlike rowid
+  osm        TEXT, -- "n"/"w" + OSM id; stable across rebuilds, unlike rowid
+  cat        TEXT  -- OSM category values ("library", "place of worship"); searched, not shown
 )`
 
-const featureInsertCols = `name,type,lat,lon,importance,country,locality,alt,names,wikidata,osm`
+const featureInsertCols = `name,type,lat,lon,importance,country,locality,alt,names,wikidata,osm,cat`
 
 func CreateSchema(db *sql.DB) error {
 	_, err := db.Exec(`
 CREATE TABLE IF NOT EXISTS features` + featuresDDL + `;
 CREATE VIRTUAL TABLE IF NOT EXISTS features_fts USING fts5(
-  name, alt, locality, country,
+  name, alt, locality, country, cat,
   content='features', content_rowid='id',
   tokenize="unicode61 remove_diacritics 2",
   prefix='1 2 3'
@@ -153,7 +158,7 @@ func InsertFeatures(db *sql.DB, feats []Feature) error {
 		return err
 	}
 	defer tx.Rollback()
-	stmt, err := tx.Prepare(`INSERT INTO features(` + featureInsertCols + `) VALUES(?,?,?,?,?,?,?,?,?,?,?)`)
+	stmt, err := tx.Prepare(`INSERT INTO features(` + featureInsertCols + `) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`)
 	if err != nil {
 		return err
 	}
@@ -172,7 +177,7 @@ func InsertFeatures(db *sql.DB, feats []Feature) error {
 			b, _ := json.Marshal(m)
 			names = string(b)
 		}
-		if _, err := stmt.Exec(f.Name, f.Type, f.Lat, f.Lon, f.Importance, f.Country, f.Locality, f.Alt, names, f.Wikidata, f.OSM); err != nil {
+		if _, err := stmt.Exec(f.Name, f.Type, f.Lat, f.Lon, f.Importance, f.Country, f.Locality, f.Alt, names, f.Wikidata, f.OSM, f.Cat); err != nil {
 			return err
 		}
 	}
@@ -183,8 +188,8 @@ func InsertFeatures(db *sql.DB, feats []Feature) error {
 // triggers because the index is built once, never incrementally updated.
 // ponytail: no triggers; add them only if we ever do incremental updates.
 func PopulateFTS(db *sql.DB) error {
-	_, err := db.Exec(`INSERT INTO features_fts(rowid, name, alt, locality, country)
-		SELECT id, name, alt, locality, country FROM features`)
+	_, err := db.Exec(`INSERT INTO features_fts(rowid, name, alt, locality, country, cat)
+		SELECT id, name, alt, locality, country, cat FROM features`)
 	return err
 }
 
@@ -256,7 +261,12 @@ PRAGMA user_version = 3;`)
 // query-test set demands tuning.
 const importanceWeight = 5.0
 
-func ftsQuery(q string) string { return ftsQueryOpt(q, true) }
+func ftsQuery(q string) string { return ftsQueryOpt(q, true, false) }
+
+// textCols are the columns a query word searches; cat is reached only
+// through catWords, so "school" stays a name word and "place" never hits
+// "place of worship".
+const textCols = "{name alt locality country}"
 
 // queryTokens splits a query into words, dropping free-standing punctuation
 // ("mont blanc / monte bianco", "marks & spencer"): such a token is an empty
@@ -267,7 +277,11 @@ func queryTokens(q string) []string {
 	})
 }
 
-func ftsQueryOpt(q string, prefix bool) string {
+// ftsQueryOpt builds the MATCH expression: each word ANDed, prefix-matched
+// unless numeric or prefix is off. cats (an index with the cat column) scopes
+// words to textCols and lets a whole word that names a category also match
+// that category: "bibliothek" → (… OR cat:"library").
+func ftsQueryOpt(q string, prefix, cats bool) string {
 	var b strings.Builder
 	for i, tok := range queryTokens(q) {
 		if i > 0 {
@@ -283,11 +297,22 @@ func ftsQueryOpt(q string, prefix bool) string {
 		}
 		quoted := func(t string) string { return `"` + strings.ReplaceAll(t, `"`, `""`) + `"` + star }
 		// "zuerich" also matches "Zürich": the tokenizer folds ü→u, not ü→ue.
+		term := quoted(tok)
 		if alt := unUmlaut(tok); alt != strings.ToLower(tok) {
-			b.WriteString("(" + quoted(tok) + " OR " + quoted(alt) + ")")
-		} else {
-			b.WriteString(quoted(tok))
+			term = "(" + quoted(tok) + " OR " + quoted(alt) + ")"
 		}
+		if !cats {
+			b.WriteString(term)
+			continue
+		}
+		term = textCols + ":" + term
+		if vals := catValues(tok); vals != nil && !isNumeric(tok) {
+			for _, v := range vals {
+				term += ` OR cat:"` + catToken(v) + `"`
+			}
+			term = "(" + term + ")"
+		}
+		b.WriteString(term)
 	}
 	return b.String()
 }
@@ -447,6 +472,30 @@ type SearchQuery struct {
 	Center *[2]float64 // lon, lat — proximity bias; nil to skip
 	BBox   *[4]float64 // minLon, minLat, maxLon, maxLat — hard filter; nil to skip
 	Types  []string    // restrict to these feature types (e.g. peak,water); empty = all
+
+	cats     []string // set by searchPass: category values the query names, boosted in the ranking
+	smallBox bool     // set by searchPass: BBox holds few enough rows to drive the search from the rtree
+}
+
+// catBoost lifts a row whose category the query named ("bibliothek" on an
+// amenity=library) above rows that only carry the word in their name
+// (Bibliothekstrasse): 1.0 in the order key is 0.2 of importance, a POI's
+// whole base score. ponytail: eyeballed on the Switzerland extract.
+const catBoost = 1.0
+
+// maxBoxRows is how many indexed rows a bbox may hold for searchRows to
+// filter the FTS matches against the box's rtree ids (0.05 s warm for
+// central Zürich's 65k) instead of joining every match to its row (5 s).
+// Bigger boxes keep the guarded path. ponytail: eyeballed; measure before raising.
+var maxBoxRows = 300_000
+
+// boxRows counts the rows in a bbox, stopping past maxBoxRows.
+func boxRows(ctx context.Context, db *Index, b [4]float64) (int, error) {
+	var n int
+	err := db.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT 1 FROM features_rtree
+		WHERE maxLon >= ? AND minLon <= ? AND maxLat >= ? AND minLat <= ? LIMIT ?)`,
+		b[0], b[2], b[1], b[3], maxBoxRows+1).Scan(&n)
+	return n, err
 }
 
 // proximityWeight scales the cos-corrected squared-degree distance penalty added
@@ -574,9 +623,22 @@ func splitCountry(q string) (rest, cc string) {
 // searchPass runs one reading of the query — text, optionally restricted to a
 // country — and returns its exact-name rows and its broad ranked rows.
 func searchPass(ctx context.Context, db *Index, sq SearchQuery, text, cc string, limit int) (exact, main []Feature, err error) {
-	match := ftsQuery(text)
+	match := ftsQueryOpt(text, true, db.hasCat)
 	if match == "" {
 		return nil, nil, nil
+	}
+	if db.hasCat {
+		for _, tok := range queryTokens(text) {
+			for _, v := range catValues(tok) {
+				if v = catToken(v); !slices.Contains(sq.cats, v) {
+					sq.cats = append(sq.cats, v)
+				}
+			}
+		}
+	}
+	if sq.BBox != nil && !db.capsSearch(sq) {
+		n, err := boxRows(ctx, db, *sq.BBox)
+		sq.smallBox = err == nil && n <= maxBoxRows
 	}
 	// in() scopes a MATCH expression to the country, when there is one.
 	in := func(expr string) string {
@@ -594,12 +656,24 @@ func searchPass(ctx context.Context, db *Index, sq SearchQuery, text, cc string,
 	// unguarded so a malformed MATCH still surfaces from the main query as
 	// before. Capped queries need no guard: searchRows never ranks more than
 	// the cap there.
-	if !db.capsSearch(sq) {
+	// A small bbox needs no guard: its rtree ids bound the work, however
+	// many rows match the words elsewhere on the planet.
+	if !db.capsSearch(sq) && !sq.smallBox {
 		if n, err := ftsCandidates(ctx, db, in(match)); err == nil && n > maxSearchCandidates {
-			match = ftsQueryOpt(text, false)
-			n, err = ftsCandidates(ctx, db, in(match))
-			if err != nil {
-				return nil, nil, err
+			// Narrow step by step: without the category words (exactly the
+			// query an index without them ran), then without prefixes.
+			fallbacks := []string{ftsQueryOpt(text, true, false), ftsQueryOpt(text, false, false)}
+			for i, m := range fallbacks {
+				if i == 0 && m == match {
+					continue
+				}
+				if n, err = ftsCandidates(ctx, db, in(m)); err != nil {
+					return nil, nil, err
+				}
+				if match = m; n <= maxSearchCandidates {
+					sq.cats = nil
+					break
+				}
 			}
 			if n > maxSearchCandidates {
 				return nil, nil, ErrQueryTooBroad
@@ -732,6 +806,15 @@ JOIN features f ON f.id = ft.rowid`
 	} else if b := sq.BBox; b != nil {
 		from += ` AND f.lon BETWEEN ? AND ? AND f.lat BETWEEN ? AND ?`
 		args = append(args, b[0], b[2], b[1], b[3])
+		if sq.smallBox {
+			// The unary + keeps the planner from driving the join from the
+			// rtree (one full-text evaluation per box row): the FTS scan
+			// streams rowids and checks each against the box's id set. The
+			// rtree's float32 edges are why the BETWEEN above stays.
+			from += ` AND +ft.rowid IN (SELECT id FROM features_rtree
+  WHERE maxLon >= ? AND minLon <= ? AND maxLat >= ? AND minLat <= ?)`
+			args = append(args, b[0], b[2], b[1], b[3])
+		}
 	}
 	if !capped && len(sq.Types) > 0 {
 		from += ` AND f.type IN (?` + strings.Repeat(`,?`, len(sq.Types)-1) + `)`
@@ -748,6 +831,14 @@ JOIN features f ON f.id = ft.rowid`
 		}
 	}
 	args = append(args, importanceWeight)
+	if len(sq.cats) > 0 {
+		// cat is "library" or "restaurant hotel": match whole tokens.
+		order += " - ? * ((' ' || coalesce(f.cat, '') || ' ') LIKE ?" + strings.Repeat(" OR (' ' || coalesce(f.cat, '') || ' ') LIKE ?", len(sq.cats)-1) + ")"
+		args = append(args, catBoost)
+		for _, v := range sq.cats {
+			args = append(args, "% "+v+" %")
+		}
+	}
 	if c := sq.Center; c != nil {
 		cosLat := math.Cos(c[1] * math.Pi / 180)
 		order += " + ? * ((f.lat-?)*(f.lat-?) + (f.lon-?)*(f.lon-?)*?)"

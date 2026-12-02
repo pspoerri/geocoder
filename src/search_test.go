@@ -300,14 +300,23 @@ func TestSearchCappedOnOrderedIndex(t *testing.T) {
 		}
 	}
 
-	// bbox queries bypass the cap (a box may hold none of the top K rows) and
-	// keep the guard: 4 candidates > 2 degrades to exact tokens → just "Par".
-	res, err = Search(context.Background(), idx, SearchQuery{Text: "par", Limit: 10, BBox: &[4]float64{-10, 45, 20, 55}})
+	// bbox queries bypass the cap (a box may hold none of the top K rows). A
+	// box too big for the rtree path keeps the guard: 4 candidates > 2
+	// degrades to exact tokens → just "Par".
+	box := &[4]float64{-10, 45, 20, 55}
+	oldBox := maxBoxRows
+	maxBoxRows = 1
+	res, err = Search(context.Background(), idx, SearchQuery{Text: "par", Limit: 10, BBox: box})
+	maxBoxRows = oldBox
 	if err != nil {
 		t.Fatal(err)
 	}
 	if len(res) != 1 || res[0].Name != "Par" {
 		t.Fatalf("bbox capped search = %+v, want just Par via the guard's exact fallback", res)
+	}
+	// A small box is bounded by its rtree ids instead: every prefix match in it.
+	if res, err = Search(context.Background(), idx, SearchQuery{Text: "par", Limit: 10, BBox: box}); err != nil || len(res) != 3 {
+		t.Fatalf("small-box search = %+v (%v), want the three par* rows inside it (Parma is south of it)", res, err)
 	}
 
 	// Center bypasses the cap too — it would drop near-center minor matches
@@ -523,5 +532,67 @@ func TestSearchTrailingCountryName(t *testing.T) {
 	}
 	if rest, cc := splitCountry("france"); cc != "" {
 		t.Errorf("bare country name split to (%q, %q)", rest, cc)
+	}
+}
+
+// A whole word naming a category reaches features of that category whatever
+// their name, ranks them above rows that only carry the word in their name,
+// and stays off cat otherwise ("place" is not "place of worship").
+func TestSearchCategoryWords(t *testing.T) {
+	db := indexOf(t, []Feature{
+		{Name: "Bibliothekstrasse", Type: "street", Lat: 47.27, Lon: 8.64, Importance: 0.18, Locality: "Meilen"},
+		{Name: "Café Bibliothek", Type: "poi", Lat: 47.27, Lon: 8.64, Importance: 0.2, Locality: "Meilen", Cat: "cafe"},
+		{Name: "Gemeindebibliothek Meilen", Type: "poi", Lat: 47.27, Lon: 8.645, Importance: 0.2, Locality: "Meilen", Cat: "library", OSM: "w1"},
+		{Name: "Schulhaus Just", Type: "poi", Lat: 47.27, Lon: 8.654, Importance: 0.2, Locality: "Meilen", Cat: "school", OSM: "w2"},
+		{Name: "St. Martin", Type: "poi", Lat: 47.27, Lon: 8.65, Importance: 0.2, Locality: "Meilen", Cat: "placeofworship"},
+		{Name: "Vitaparcours", Type: "poi", Lat: 47.27, Lon: 8.66, Importance: 0.2, Locality: "Meilen", Cat: "fitnessstation"},
+		{Name: "Bibliothek Zürich", Type: "poi", Lat: 47.37, Lon: 8.54, Importance: 0.2, Locality: "Zürich", Cat: "library"},
+	})
+	idx := NewIndex(db)
+	if !idx.hasCat {
+		t.Fatal("cat column not detected")
+	}
+	top := func(q string, bbox *[4]float64) []Feature {
+		res, err := Search(context.Background(), idx, SearchQuery{Text: q, Limit: 10, BBox: bbox})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return res
+	}
+	for _, q := range []string{"bibliothek meilen", "library meilen", "bibliotheque meilen"} {
+		if res := top(q, nil); len(res) == 0 || res[0].OSM != "w1" {
+			t.Errorf("%s: top = %v, want the library first", q, res)
+		}
+	}
+	if res := top("schule meilen", nil); len(res) != 1 || res[0].OSM != "w2" {
+		t.Errorf("schule meilen = %v, want Schulhaus Just only", res)
+	}
+	if res := top("schule", &[4]float64{8.62, 47.25, 8.68, 47.29}); len(res) != 1 || res[0].OSM != "w2" {
+		t.Errorf("schule in a Meilen bbox = %v, want Schulhaus Just", res)
+	}
+	if got := category(map[string]string{"leisure": "fitness_station", "amenity": "restaurant;cafe"}); got != "restaurant cafe fitnessstation" {
+		t.Errorf("category = %q", got)
+	}
+	if res := top("bahnhof meilen", nil); len(res) != 0 {
+		t.Errorf("station must not hit a fitnessstation: %v", res)
+	}
+	if res := top("place", nil); len(res) != 0 {
+		t.Errorf("plain words must not search cat: place = %v", res)
+	}
+	if res := top("kirche meilen", nil); len(res) != 1 || res[0].Name != "St. Martin" {
+		t.Errorf("kirche meilen = %v, want St. Martin", res)
+	}
+	// The boost alone: two rows, so bm25 is flat and only catBoost lifts the
+	// library over the more important café that has the word in its name.
+	boost := NewIndex(indexOf(t, []Feature{
+		{Name: "Café Bibliothek", Type: "poi", Lat: 47.27, Lon: 8.64, Importance: 0.3, Locality: "Meilen", Cat: "cafe"},
+		{Name: "Gemeindebibliothek Meilen", Type: "poi", Lat: 47.27, Lon: 8.645, Importance: 0.2, Locality: "Meilen", Cat: "library", OSM: "w1"},
+	}))
+	if res, err := Search(context.Background(), boost, SearchQuery{Text: "bibliothek", Limit: 5}); err != nil || len(res) != 2 || res[0].OSM != "w1" {
+		t.Errorf("bibliothek: %v (%v), want the library ahead of Café Bibliothek", res, err)
+	}
+	// Without the cat column the expression is the old one, word for word.
+	if got, want := ftsQueryOpt("bibliothek meilen", true, false), `"bibliothek"* AND "meilen"*`; got != want {
+		t.Errorf("no-cat query = %s, want %s", got, want)
 	}
 }

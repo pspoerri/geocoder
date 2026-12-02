@@ -62,7 +62,7 @@
       "name": "bbox",
       "in": "query",
       "required": false,
-      "description": "`minLon,minLat,maxLon,maxLat`: only results inside this box.",
+      "description": "`minLon,minLat,maxLon,maxLat`: only results inside this box. With a word naming a kind of place (`schule`, `restaurant`, `bibliothek`) it lists the places of that kind in the box.",
       "schema": {
        "type": "string"
       }

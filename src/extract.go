@@ -179,6 +179,31 @@ func altNames(tags map[string]string, primary string, names map[string]string) [
 	return out
 }
 
+// categoryKeys are the tags whose value says what a POI is.
+var categoryKeys = []string{"amenity", "shop", "tourism", "leisure", "historic", "office", "railway", "aeroway"}
+
+// category is what the feature is, as OSM's English values made one token
+// each ("library", "placeofworship"), so "library meilen" finds
+// "Gemeindebibliothek Meilen". Other languages map onto these at query time
+// (catWords).
+func category(tags map[string]string) string {
+	var out []string
+	for _, k := range categoryKeys {
+		for _, v := range strings.Split(tags[k], ";") {
+			if v = catToken(v); v != "" && v != "yes" && v != "no" && !slices.Contains(out, v) {
+				out = append(out, v)
+			}
+		}
+	}
+	return strings.Join(out, " ")
+}
+
+// catToken makes a category value one search token: "fitness_station" →
+// "fitnessstation", so cat:"station" cannot hit it.
+func catToken(v string) string {
+	return strings.NewReplacer("_", "", " ", "").Replace(strings.ToLower(strings.TrimSpace(v)))
+}
+
 // namedFeature builds the row for a named, classified OSM object of type typ
 // at a point; nodes, ways and relations differ only in where the point and the
 // id come from.
@@ -208,7 +233,7 @@ func namedFeature(tags map[string]string, typ string, lat, lon float64, id strin
 		Name: name, NameEn: names["en"], Names: names, Type: typ, Lat: lat, Lon: lon,
 		Importance: importance(typ, atoi(tags["population"])),
 		Country:    tags["addr:country"], Locality: tags["addr:city"],
-		Alt: alt, AltNames: alts, Wikidata: ownWikidata(tags), OSM: id,
+		Alt: alt, AltNames: alts, Wikidata: ownWikidata(tags), OSM: id, Cat: category(tags),
 	}, true
 }
 
@@ -411,17 +436,30 @@ func relationFeature(r *osm.Relation, g relGeom, sameName func(typ, name string,
 // relationMembers pre-scans the file's relations (they come last in a PBF,
 // after the nodes and ways the main pass needs to have measured) and returns
 // the members whose coordinates the main pass must keep.
-func relationMembers(path string) (relGeom, error) {
+// relationMembers is the pre-pass: the relation members to collect on the
+// main pass, and the settlement grid, complete before the main pass labels
+// its first POI node with the nearest settlement (a shop tagged only
+// shop=supermarket in Meilen must still answer "prima meilen").
+func relationMembers(path string) (relGeom, *placeGrid, error) {
 	g := relGeom{ways: map[osm.WayID]waySum{}, nodes: map[osm.NodeID]relNode{}}
+	grid := newPlaceGrid(0.1)
 	f, err := os.Open(path)
 	if err != nil {
-		return g, err
+		return g, grid, err
 	}
 	defer f.Close()
 	scanner := osmpbf.New(context.Background(), f, runtime.GOMAXPROCS(-1))
 	defer scanner.Close()
-	scanner.SkipNodes, scanner.SkipWays = true, true
+	scanner.SkipWays = true
 	for scanner.Scan() {
+		if n, ok := scanner.Object().(*osm.Node); ok {
+			if n.Tags.Find("place") != "" {
+				if feat, ok := nodeFeature(n); ok && isSettlement(feat.Type) {
+					grid.add(feat.Name, feat.Lat, feat.Lon, isCity(feat.Type))
+				}
+			}
+			continue
+		}
 		r, ok := scanner.Object().(*osm.Relation)
 		if !ok || classifyRelation(r.TagMap()) == "" {
 			continue
@@ -435,7 +473,7 @@ func relationMembers(path string) (relGeom, error) {
 			}
 		}
 	}
-	return g, scanner.Err()
+	return g, grid, scanner.Err()
 }
 
 // spansLocalities reports types too large for "nearest settlement" to mean
@@ -530,6 +568,15 @@ func centroid(w *osm.Way) (lat, lon float64, ok bool) {
 		return 0, 0, false
 	}
 	return slat / float64(n), slon / float64(n), true
+}
+
+// isRegion reports the area types above a settlement, indexed from nodes.
+func isRegion(typ string) bool {
+	switch typ {
+	case "country", "state", "region", "province", "continent", "sea":
+		return true
+	}
+	return false
 }
 
 func isSettlement(typ string) bool {
@@ -646,7 +693,7 @@ func absi(x int) int {
 }
 
 func extract(path string, emit func(Feature)) error {
-	rel, err := relationMembers(path)
+	rel, grid, err := relationMembers(path)
 	if err != nil {
 		return err
 	}
@@ -659,10 +706,6 @@ func extract(path string, emit func(Feature)) error {
 	scanner := osmpbf.New(context.Background(), f, runtime.GOMAXPROCS(-1))
 	defer scanner.Close()
 
-	// PBF streams all nodes before any way (osmium output is sorted), so the
-	// settlement grid is complete by the time we reach streets and can label
-	// each with its nearest town.
-	grid := newPlaceGrid(0.1)
 	// States already indexed from a place node, by folded name: their
 	// boundary relation is the same thing, wherever its outline mean falls.
 	states := map[string]bool{}
@@ -684,8 +727,12 @@ func extract(path string, emit func(Feature)) error {
 			tags := o.TagMap()
 			feat, ok := nodeFeature(o)
 			if ok {
-				if isSettlement(feat.Type) {
-					grid.add(feat.Name, feat.Lat, feat.Lon, isCity(feat.Type))
+				// A POI, peak or island node gets its nearest settlement as
+				// locality, as ways do; settlements and regions keep none.
+				if feat.Locality == "" && !isSettlement(feat.Type) && !spansLocalities(feat.Type) && !isRegion(feat.Type) {
+					loc, city := grid.nearest(feat.Lat, feat.Lon)
+					feat.Locality = loc
+					feat.Alt = addCity(feat.Alt, city, loc)
 				}
 				switch feat.Type {
 				case "country", "state", "region", "province":
@@ -700,10 +747,13 @@ func extract(path string, emit func(Feature)) error {
 				rel.nodes[o.ID] = relNode{lat: o.Lat, lon: o.Lon, name: feat.Name, seen: true}
 			}
 			pcs.add(tags, o.Lat, o.Lon)
-			// Node addresses keep addr:city only (the grid isn't complete yet
-			// while nodes are still streaming).
 			if a, ok := addressFeature(tags, o.Lat, o.Lon); ok {
 				a.OSM = osmID("n", int64(o.ID))
+				if a.Locality == "" {
+					loc, city := grid.nearest(o.Lat, o.Lon)
+					a.Locality = loc
+					a.Alt = addCity(a.Alt, city, loc)
+				}
 				emit(a)
 			}
 		case *osm.Relation:

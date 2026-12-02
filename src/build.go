@@ -20,8 +20,11 @@ func build(args []string) {
 	// successful close. A stale partial from an interrupted build is discarded
 	// up front, while an existing working index remains available throughout.
 	work := *out + ".building"
-	if err := os.Remove(work); err != nil && !os.IsNotExist(err) {
-		log.Fatalf("remove stale build output: %v", err)
+	// The journal too: SQLite would roll a stale one back into the new file.
+	for _, f := range []string{work, work + "-journal"} {
+		if err := os.Remove(f); err != nil && !os.IsNotExist(err) {
+			log.Fatalf("remove stale build output: %v", err)
+		}
 	}
 	db, err := OpenIndex(work)
 	if err != nil {

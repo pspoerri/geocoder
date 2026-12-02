@@ -53,6 +53,20 @@ lon,lat order). An exact (diacritic-folded) name match is always surfaced over
 prefix matches that merely score higher — so `?q=säntis` returns the peak and
 `?q=paris` returns Paris, France, not a small US town named Paris.
 
+A word naming a kind of place finds places of that kind, whatever they are
+called (index v5 on): `bibliothek meilen` finds the
+"Gemeindebibliothek Meilen" through its OSM `amenity=library`, `schule`
+with a bbox lists the schools in it, and such a place ranks above one that
+only has the word in its name (Bibliothekstrasse). The words are German,
+French, Italian and English (`src/category.go`; whole words only, so
+autocomplete reaches the category once the word is typed out), and the index
+stores the OSM `amenity`/`shop`/`tourism`/`leisure`/`historic`/`office`/
+`railway`/`aeroway` values. Other words never search the category: `place`
+does not find every place of worship. A bbox small enough (up to ~300k
+indexed rows, a city) is searched from its own rows, so even `restaurant`
+in central Zürich answers in well under a second; bigger boxes keep the
+broad-query guard (422 when a query matches too much).
+
 `/nearby` answers "what's around here that's worth showing": features within
 `radius` km (default 10, max 50), ranked by importance with a distance
 penalty, each with `distance_m`. Around Zermatt that's the neighbouring
@@ -164,7 +178,7 @@ in full is shown under that name: `lake geneva` answers "Lake Geneva" and
 `lac léman` "Lac Léman" for the lake OSM names "Le Léman". A prefix hit keeps
 the local name.
 
-`alt_name` and `official_name` values (indexes built after v4) are searched like the
+`alt_name` and `official_name` values (index v5 on) are searched like the
 translations and count as an exact name: `lac léman` finds Lake Geneva.
 
 `GET /openapi.json` is the OpenAPI 3.1 description of every endpoint and
@@ -225,7 +239,7 @@ run against a cold page cache and can take seconds.
 **Index upload** (for each new compatibility version). The index is not in
 the image; it lives on the `geocoder-data` volume claim as
 `/data/geocoder-vN.sqlite`. `N` is the index compatibility version the image
-expects (the `-index` path in the `Containerfile`, currently `v3`): bump it
+expects (the `-index` path in the `Containerfile`, currently `v5`): bump it
 when a release needs a rebuilt index, and leave it alone otherwise.
 
 | version | file | built by | planet dump |
@@ -234,6 +248,7 @@ when a release needs a rebuilt index, and leave it alone otherwise.
 | v2 | `geocoder-v2.sqlite` | v0.7.0 | 2026-11-23 |
 | v3 | `geocoder-v3.sqlite` | v0.8.0 | 2026-11-23 |
 | v4 | `geocoder-v4.sqlite` (boundaries embedded) | v0.9.0 | 2026-11-23 |
+| v5 | `geocoder-v5.sqlite` (categories, alt names, node localities) | v0.10.0 | 2026-11-23 |
 
 Upgrade order: upload the new file next to the live one, then tag the
 release. Prod keeps serving the old file during the upload, the rollout
@@ -245,7 +260,7 @@ expects is missing, the `geocoder` container crash-loops. The image is
 (busybox) in the same pod:
 
 ```bash
-F=geocoder-v4.sqlite
+F=geocoder-v5.sqlite
 SIZE=$(stat -f %z data/$F)   # Linux: stat -c %s
 kubectl -n serve-geocoder exec -i deploy/geocoder -c loader -- sh -c "
   cat > /data/$F.part &&
