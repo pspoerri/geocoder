@@ -6,4 +6,4 @@ resources:
 images:
 - name: geocoder
   newName: ghcr.io/pspoerri/geocoder
-  newTag: v0.12.0
+  newTag: v0.13.0
