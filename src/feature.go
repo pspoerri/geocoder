@@ -30,10 +30,15 @@ type Feature struct {
 	Wikidata    string            `json:"wikidata,omitempty"`   // Wikidata QID (e.g. Q243); a stable cross-rebuild key
 	OSM         string            `json:"osm_id,omitempty"`     // OSM id, "n"/"w" + numeric id; stable cross-rebuild key
 	Timezone    string            `json:"timezone,omitempty"`
-	DistanceM   *float64          `json:"distance_m,omitempty"` // nil outside /nearby; zero at the query point
-	Zoom        int               `json:"zoom,omitempty"`       // suggested map zoom for this feature; filled at query time
-	BBox        *[4]float64       `json:"bbox,omitempty"`       // minLon,minLat,maxLon,maxLat sized to Zoom; filled at query time
+	DistanceM   *float64          `json:"distance_m,omitempty"`  // nil outside /nearby; zero at the query point
+	Zoom        int               `json:"zoom,omitempty"`        // suggested map zoom for this feature; filled at query time
+	BBox        *[4]float64       `json:"bbox,omitempty"`        // minLon,minLat,maxLon,maxLat sized to Zoom; filled at query time
+	Attribution string            `json:"attribution,omitempty"` // set at query time
 }
+
+// attribution travels in every data response: the ODbL asks for it wherever
+// OSM data is shown. Per result, because /search and /nearby answer bare arrays.
+const attribution = "© OpenStreetMap contributors, ODbL, https://www.openstreetmap.org/copyright"
 
 // Match says which value of a /search result the query hit, so a client can
 // decide what to show ("Munich" for München, the code for a postcode).

@@ -259,7 +259,7 @@ func (b *boundaries) polygon(ctx context.Context, id int64, tol float64) (*geoFe
 	if err := rows.Err(); err != nil {
 		return nil, err
 	}
-	f.Properties = map[string]any{"name": name, "admin_level": level, "type": levelType(level)}
+	f.Properties = map[string]any{"name": name, "admin_level": level, "type": levelType(level), "attribution": attribution}
 	if wikidata != "" {
 		f.Properties["wikidata"] = wikidata
 	}

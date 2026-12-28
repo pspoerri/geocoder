@@ -67,6 +67,9 @@ func TestTimezoneHandler(t *testing.T) {
 	if got["timezone"] != "Europe/Zurich" {
 		t.Fatalf("timezone = %q, want Europe/Zurich", got["timezone"])
 	}
+	if got["attribution"] == "" {
+		t.Error("no attribution")
+	}
 }
 
 func TestIndexHandler(t *testing.T) {
@@ -184,6 +187,9 @@ func TestPresentNoCountryForContinent(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	if c.Attribution == "" || v.Attribution == "" {
+		t.Error("no attribution")
+	}
 	if c.Country != "" || v.Country != "DE" {
 		t.Errorf("continent country %q (want none), village %q (want DE)", c.Country, v.Country)
 	}
@@ -240,7 +246,7 @@ func TestOpenAPI(t *testing.T) {
 	}
 	b, _ := json.Marshal(Feature{Name: "x", NameEn: "x", Names: map[string]string{"a": "b"}, Country: "x", CountryName: "x",
 		Locality: "x", Matched: &Match{}, Postcode: "x", Boundary: "x", Admin: []AdminArea{{}}, PlaceName: "x", Wikidata: "x", OSM: "x",
-		Timezone: "x", DistanceM: new(float64), Zoom: 1, BBox: &[4]float64{}})
+		Timezone: "x", DistanceM: new(float64), Zoom: 1, BBox: &[4]float64{}, Attribution: attribution})
 	var fields map[string]any
 	json.Unmarshal(b, &fields)
 	props := spec.Components.Schemas["Feature"].Properties

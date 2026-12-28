@@ -5,6 +5,10 @@ see `/docs` or `/openapi.json` on a running server.
 
 Responses are gzip-compressed on request and cacheable for an hour.
 
+Every result carries `attribution`, the OpenStreetMap credit to show with the
+data. `/timezone` has it next to `timezone`, `/boundary` in the feature's
+`properties`.
+
 ## Search
 
 `/search` accepts up to 8 words / 200 bytes in `q` (400 beyond that).

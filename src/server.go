@@ -390,7 +390,7 @@ func timezoneHandler(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "no timezone for point", http.StatusNotFound)
 		return
 	}
-	writeJSON(w, map[string]string{"timezone": tz})
+	writeJSON(w, map[string]string{"timezone": tz, "attribution": attribution})
 }
 
 func latlon(r *http.Request) (lat, lon float64, err error) {
@@ -505,6 +505,7 @@ func present(ctx context.Context, f *Feature, lang string) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	f.Attribution = attribution
 	if f.Timezone == "" {
 		f.Timezone = finder.GetTimezoneName(f.Lon, f.Lat)
 	}

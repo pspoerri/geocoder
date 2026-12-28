@@ -367,7 +367,8 @@
         "schema": {
          "type": "object",
          "required": [
-          "timezone"
+          "timezone",
+          "attribution"
          ],
          "properties": {
           "timezone": {
@@ -375,6 +376,10 @@
            "examples": [
             "Europe/Zurich"
            ]
+          },
+          "attribution": {
+           "type": "string",
+           "description": "Credit to show with the data: © OpenStreetMap contributors, ODbL."
           }
          }
         }
@@ -552,7 +557,8 @@
      "type",
      "lat",
      "lon",
-     "importance"
+     "importance",
+     "attribution"
     ],
     "properties": {
      "name": {
@@ -677,6 +683,10 @@
       "minItems": 4,
       "maxItems": 4,
       "description": "minLon,minLat,maxLon,maxLat. The area's real extent when `boundary` is set; otherwise a box sized to `zoom`, not a real extent."
+     },
+     "attribution": {
+      "type": "string",
+      "description": "Credit to show with the data: © OpenStreetMap contributors, ODbL."
      }
     }
    },
@@ -821,6 +831,10 @@
        },
        "admin_level": {
         "type": "integer"
+       },
+       "attribution": {
+        "type": "string",
+        "description": "Credit to show with the data: © OpenStreetMap contributors, ODbL."
        },
        "type": {
         "type": "string"
