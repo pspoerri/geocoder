@@ -1,7 +1,7 @@
 {
  "openapi": "3.1.0",
  "info": {
-  "title": "Simple Geocoder",
+  "title": "Simple & Compact Geocoder",
   "version": "1",
   "description": "Forward and reverse geocoding over OpenStreetMap data. Coordinates are WGS84; `center` and `bbox` use GeoJSON lon,lat order. Data © OpenStreetMap contributors (ODbL)."
  },

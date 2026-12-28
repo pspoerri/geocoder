@@ -1,4 +1,4 @@
-# Simple Geocoder
+# Simple & Compact Geocoder
 
 Forward and reverse geocoding, area outlines and timezones over a compact
 SQLite/FTS5 index built from OpenStreetMap. One static Go binary, three Go
