@@ -69,3 +69,8 @@ go test ./...
 ```
 
 The Monaco integration test skips when `osmium` or the network is unavailable.
+
+## License
+
+The code is [MIT](LICENSE). The index files are derived from OpenStreetMap and
+stay under the ODbL.
