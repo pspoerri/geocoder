@@ -9,6 +9,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/binary"
+	"errors"
 	"math"
 	"net/http"
 	"sort"
@@ -95,7 +96,7 @@ func stitch(ways [][]pt) (rings [][]pt) {
 			}
 			ring = append(ring, n[1:]...)
 		}
-		if len(ring) >= 4 {
+		if len(ring) >= 4 && signedArea(ring) != 0 {
 			rings = append(rings, ring)
 		}
 	}
@@ -264,6 +265,15 @@ func (b *boundaries) polygon(ctx context.Context, id int64, tol float64) (*geoFe
 	}
 	f.Geometry.Type = "MultiPolygon"
 	f.Geometry.Coordinates = polygons(stitch(ways))
+	if len(f.Geometry.Coordinates) == 0 {
+		// Simplifying a closed way can reduce it to its two identical
+		// endpoints. Retry once, after the exhausted rows release the
+		// connection, so a coarse tolerance still yields a drawable area.
+		if tol > 0 {
+			return b.polygon(ctx, id, 0)
+		}
+		return nil, errors.New("boundary has no valid rings")
+	}
 	return f, nil
 }
 

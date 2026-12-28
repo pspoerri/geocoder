@@ -2,9 +2,60 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"path/filepath"
 	"testing"
 )
+
+func TestNearbyRefillsAfterFiltering(t *testing.T) {
+	raw := indexOf(t, []Feature{
+		{Name: "One", OSM: "n1", Type: "village", Importance: .9},
+		{Name: "Two", OSM: "n2", Type: "village", Importance: .8},
+		{Name: "Three", OSM: "n3", Type: "village", Importance: .7},
+		{Name: "Four", OSM: "n4", Type: "village", Importance: .6},
+		{Name: "Four", OSM: "n5", Type: "village", Importance: .6},
+		{Name: "Four", OSM: "n6", Type: "village", Importance: .6},
+		{Name: "Five", OSM: "n7", Type: "village", Importance: .5},
+	})
+	if err := CreateAttributeIndexes(raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, db := range []*Index{{DB: raw, hasOSM: true}, NewIndex(raw)} {
+		for _, limit := range []int{1, 2} {
+			got, err := Nearby(t.Context(), db, 0, 0, 10, .3, []string{"village"}, limit, "n1", "n2", "n3")
+			if err != nil || len(got) != limit || got[0].OSM != "n4" || limit == 2 && got[1].OSM != "n7" {
+				t.Errorf("fast=%t limit=%d: got %+v (%v)", db.typeIdx, limit, got, err)
+			}
+		}
+	}
+}
+
+func TestNearbyDistanceAndWrap(t *testing.T) {
+	raw := indexOf(t, []Feature{
+		{Name: "Here", Lon: 179.999, Importance: .9},
+		{Name: "Across", Lon: -179.999, Importance: .7},
+		{Name: "Outside", Lon: 179.999, Lat: .009, Importance: .6}, // 1000.755 m
+		{Name: "Polar", Lat: 89.999, Lon: -90, Importance: .7},
+	})
+	if err := CreateAttributeIndexes(raw); err != nil {
+		t.Fatal(err)
+	}
+	for _, db := range []*Index{{DB: raw}, NewIndex(raw)} {
+		got, err := Nearby(t.Context(), db, 0, 179.999, 1, .3, nil, 5)
+		if err != nil || len(got) != 2 || got[0].Name != "Here" || got[1].Name != "Across" || *got[1].DistanceM != 222 {
+			t.Fatalf("fast=%t: got %+v (%v)", db.notable, got, err)
+		}
+		b, err := json.Marshal(got[0])
+		var row map[string]any
+		if err != nil || json.Unmarshal(b, &row) != nil || row["distance_m"] != 0.0 {
+			t.Errorf("want explicit zero distance, got %s", b)
+		}
+		got, err = Nearby(t.Context(), db, 89.999, 0, 1, .3, nil, 5)
+		if err != nil || len(got) != 1 || got[0].Name != "Polar" {
+			t.Errorf("polar window: got %+v (%v)", got, err)
+		}
+	}
+}
 
 // The Zermatt use case: nearby returns the surrounding villages and the
 // Matterhorn (prominent, 8.5 km out), not the bench and street next door.
@@ -54,8 +105,8 @@ func TestNearby(t *testing.T) {
 	if res[0].Name != "Matterhorn" {
 		t.Fatalf("first = %s, want Matterhorn", res[0].Name)
 	}
-	if d := got["Matterhorn"].DistanceM; d < 8000 || d > 9200 {
-		t.Fatalf("Matterhorn distance_m = %f, want ~8.5 km", d)
+	if d := got["Matterhorn"].DistanceM; d == nil || *d < 8000 || *d > 9200 {
+		t.Fatalf("Matterhorn distance_m = %v, want ~8.5 km", d)
 	}
 
 	// Type filter: villages only.

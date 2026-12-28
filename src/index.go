@@ -272,7 +272,10 @@ const textCols = "{name alt locality country}"
 // ("mont blanc / monte bianco", "marks & spencer"): such a token is an empty
 // FTS5 phrase, and ANDing an empty phrase matches nothing.
 func queryTokens(q string) []string {
-	return slices.DeleteFunc(strings.Fields(q), func(t string) bool {
+	// A comma can separate the street from the locality even without
+	// whitespace. Those terms can live in different FTS columns.
+	tokens := strings.FieldsFunc(q, func(r rune) bool { return r == ',' || unicode.IsSpace(r) })
+	return slices.DeleteFunc(tokens, func(t string) bool {
 		return !strings.ContainsFunc(t, func(r rune) bool { return unicode.IsLetter(r) || unicode.IsDigit(r) })
 	})
 }
@@ -292,7 +295,10 @@ func ftsQueryOpt(q string, prefix, cats bool) string {
 		// Prefix-match words (autocomplete-ish); match house numbers and
 		// postcodes exactly, so "1" doesn't also hit "18".
 		star := ""
-		if prefix && !isNumeric(tok) {
+		// FTS ignores surrounding punctuation. "1," in a formatted
+		// address must have the same exact-number semantics as "1".
+		numeric := isNumeric(strings.TrimFunc(tok, unicode.IsPunct))
+		if prefix && !numeric {
 			star = "*"
 		}
 		quoted := func(t string) string { return `"` + strings.ReplaceAll(t, `"`, `""`) + `"` + star }
@@ -306,7 +312,7 @@ func ftsQueryOpt(q string, prefix, cats bool) string {
 			continue
 		}
 		term = textCols + ":" + term
-		if vals := catValues(tok); vals != nil && !isNumeric(tok) {
+		if vals := catValues(tok); vals != nil && !numeric {
 			for _, v := range vals {
 				term += ` OR cat:"` + catToken(v) + `"`
 			}
@@ -435,10 +441,11 @@ func (db *Index) cols() string {
 
 // scanFeature reads a cols() row, decoding the localized-name JSON and
 // deriving NameEn (== Names["en"]) so callers get both for free.
-func scanFeature(s rowScanner) (Feature, error) {
+func scanFeature(s rowScanner, extra ...any) (Feature, error) {
 	var f Feature
 	var names string
-	if err := s.Scan(&f.Name, &f.Type, &f.Lat, &f.Lon, &f.Importance, &f.Country, &f.Locality, &names, &f.Wikidata, &f.OSM); err != nil {
+	cols := []any{&f.Name, &f.Type, &f.Lat, &f.Lon, &f.Importance, &f.Country, &f.Locality, &names, &f.Wikidata, &f.OSM}
+	if err := s.Scan(append(cols, extra...)...); err != nil {
 		return f, err
 	}
 	if names != "" {
@@ -489,11 +496,19 @@ const catBoost = 1.0
 // Bigger boxes keep the guarded path. ponytail: eyeballed; measure before raising.
 var maxBoxRows = 300_000
 
+// A west edge east of the east edge denotes a box across the antimeridian.
+func boxPredicate(b [4]float64) string {
+	if b[0] > b[2] {
+		return "(maxLon >= ? OR minLon <= ?) AND maxLat >= ? AND minLat <= ?"
+	}
+	return "maxLon >= ? AND minLon <= ? AND maxLat >= ? AND minLat <= ?"
+}
+
 // boxRows counts the rows in a bbox, stopping past maxBoxRows.
 func boxRows(ctx context.Context, db *Index, b [4]float64) (int, error) {
 	var n int
 	err := db.QueryRowContext(ctx, `SELECT count(*) FROM (SELECT 1 FROM features_rtree
-		WHERE maxLon >= ? AND minLon <= ? AND maxLat >= ? AND minLat <= ? LIMIT ?)`,
+		WHERE `+boxPredicate(b)+` LIMIT ?)`,
 		b[0], b[2], b[1], b[3], maxBoxRows+1).Scan(&n)
 	return n, err
 }
@@ -532,7 +547,10 @@ func Search(ctx context.Context, db *Index, sq SearchQuery) ([]Feature, error) {
 		}
 	}
 
-	cityBeforeState(exact)
+	cityBeforeState(ctx, exact)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	out := make([]Feature, 0, limit)
 	add := func(f Feature) {
 		for _, g := range out {
@@ -558,7 +576,7 @@ func Search(ctx context.Context, db *Index, sq SearchQuery) ([]Feature, error) {
 // lies in: "new york" and "são paulo" mean the city more often than the
 // state, whose importance is higher. A namesake elsewhere (Florida in Cuba,
 // Ontario in California) stays behind the state. Needs the boundaries.
-func cityBeforeState(exact []Feature) {
+func cityBeforeState(ctx context.Context, exact []Feature) {
 	if bounds == nil {
 		return
 	}
@@ -572,7 +590,10 @@ func cityBeforeState(exact []Feature) {
 			if c.Type != "city" || c.Country != st.Country {
 				continue
 			}
-			chain, _, err := bounds.chain(c.Lat, c.Lon, "", c.Country)
+			chain, _, err := bounds.chain(ctx, c.Lat, c.Lon, "", c.Country)
+			if ctx.Err() != nil {
+				return
+			}
 			if err != nil || !slices.ContainsFunc(chain, func(a AdminArea) bool { return a.OSM == st.OSM }) {
 				continue
 			}
@@ -608,7 +629,7 @@ func indexCountryNames(names map[string]map[string]string) map[string]string {
 }
 
 // splitCountry peels a trailing country name (longest first) off a query:
-// "paris, france" → ("paris,", "FR"). cc is "" when the query does not end in
+// "paris, france" → ("paris", "FR"). cc is "" when the query does not end in
 // one or would be nothing but the country.
 func splitCountry(q string) (rest, cc string) {
 	toks := queryTokens(q)
@@ -692,17 +713,17 @@ func searchPass(ctx context.Context, db *Index, sq SearchQuery, text, cc string,
 		// translation ("zü" → Zürich, not every country the Dutch call
 		// "Zuid-…"), so take name matches first, by importance, and only top up
 		// from the other columns.
-		if main, err = searchRows(ctx, db, in("name:("+match+")"), sq, 2*limit, false); err != nil {
+		if main, err = searchRows(ctx, db, in("name:("+match+")"), sq, 2*limit, false, nil); err != nil {
 			return nil, nil, err
 		}
 		if len(main) < 2*limit {
-			rest, err := searchRows(ctx, db, in(match), sq, 2*limit, false)
+			rest, err := searchRows(ctx, db, in(match), sq, 2*limit, false, nil)
 			if err != nil {
 				return nil, nil, err
 			}
 			main = append(main, rest...) // duplicates collapse in Search
 		}
-	} else if main, err = searchRows(ctx, db, in(match), sq, 2*limit, true); err != nil {
+	} else if main, err = searchRows(ctx, db, in(match), sq, 2*limit, true, nil); err != nil {
 		return nil, nil, err
 	}
 
@@ -715,11 +736,8 @@ func searchPass(ctx context.Context, db *Index, sq SearchQuery, text, cc string,
 	// any name:<lang> equals the query: "munich" must surface München, not the
 	// village in North Dakota. Best-effort: a malformed phrase must never break
 	// the main result.
-	// The probe over-fetches a fixed number of rows, not the caller's limit: the
-	// phrase also matches names that merely contain the token ("Affoltern am
-	// Albis", and with alt every "Universität München"), which can outrank the
-	// exact row and would otherwise crowd it out before the filter below runs.
-	// ponytail: 100 eyeballed; raise if a real query shows the exact row deeper.
+	// Count only accepted rows toward the result limit. Names like "Santa
+	// Cruz" can otherwise crowd "Santa" out of the first hundred candidates.
 	want := []string{foldKey(text), foldKey(unUmlaut(text))}
 	isExact := func(f Feature) bool {
 		if slices.Contains(want, foldKey(f.Name)) {
@@ -737,8 +755,8 @@ func searchPass(ctx context.Context, db *Index, sq SearchQuery, text, cc string,
 		}
 		return false
 	}
-	probe, _ := searchRows(ctx, db, in(namePhrase(text)), sq, 100, false)
-	return slices.DeleteFunc(probe, func(f Feature) bool { return !isExact(f) }), main, nil
+	exact, _ = searchRows(ctx, db, in(namePhrase(text)), sq, 100, false, isExact)
+	return exact, main, ctx.Err()
 }
 
 // sameFeature reports whether two result rows describe one real-world thing.
@@ -758,7 +776,7 @@ func sameFeature(a, b Feature) bool {
 		return false // e.g. same-named streets in adjacent villages
 	}
 	dy := (a.Lat - b.Lat) * 111
-	dx := (a.Lon - b.Lon) * 111 * math.Cos(a.Lat*math.Pi/180)
+	dx := lonDelta(a.Lon, b.Lon) * 111 * math.Cos(a.Lat*math.Pi/180)
 	return dy*dy+dx*dx < 5*5
 }
 
@@ -783,7 +801,7 @@ func namePhrase(q string) string {
 // bias. withBM25 includes the bm25 relevance term in the order key (the broad
 // ranked query); without it, rows order by importance (+proximity) alone — used
 // by the exact-name probe, where bm25 would mis-rank.
-func searchRows(ctx context.Context, db *Index, match string, sq SearchQuery, limit int, withBM25 bool) ([]Feature, error) {
+func searchRows(ctx context.Context, db *Index, match string, sq SearchQuery, limit int, withBM25 bool, accept func(Feature) bool) ([]Feature, error) {
 	// On a v2 index rowids ascend by descending importance and FTS5 streams
 	// matches in rowid order, so the first K matches ARE the K most important
 	// ones — rank those instead of every candidate ("par"* has 5.5M, ~34s to
@@ -804,7 +822,11 @@ WHERE features_fts MATCH ?`
 			strconv.Itoa(depth) + `) ft
 JOIN features f ON f.id = ft.rowid`
 	} else if b := sq.BBox; b != nil {
-		from += ` AND f.lon BETWEEN ? AND ? AND f.lat BETWEEN ? AND ?`
+		if b[0] > b[2] {
+			from += ` AND (f.lon >= ? OR f.lon <= ?) AND f.lat BETWEEN ? AND ?`
+		} else {
+			from += ` AND f.lon BETWEEN ? AND ? AND f.lat BETWEEN ? AND ?`
+		}
 		args = append(args, b[0], b[2], b[1], b[3])
 		if sq.smallBox {
 			// The unary + keeps the planner from driving the join from the
@@ -812,7 +834,7 @@ JOIN features f ON f.id = ft.rowid`
 			// streams rowids and checks each against the box's id set. The
 			// rtree's float32 edges are why the BETWEEN above stays.
 			from += ` AND +ft.rowid IN (SELECT id FROM features_rtree
-  WHERE maxLon >= ? AND minLon <= ? AND maxLat >= ? AND minLat <= ?)`
+  WHERE ` + boxPredicate(*b) + `)`
 			args = append(args, b[0], b[2], b[1], b[3])
 		}
 	}
@@ -841,10 +863,15 @@ JOIN features f ON f.id = ft.rowid`
 	}
 	if c := sq.Center; c != nil {
 		cosLat := math.Cos(c[1] * math.Pi / 180)
-		order += " + ? * ((f.lat-?)*(f.lat-?) + (f.lon-?)*(f.lon-?)*?)"
-		args = append(args, proximityWeight, c[1], c[1], c[0], c[0], cosLat*cosLat)
+		dx := "min(abs(f.lon-?),360-abs(f.lon-?))"
+		order += " + ? * ((f.lat-?)*(f.lat-?) + " + dx + "*" + dx + "*?)"
+		args = append(args, proximityWeight, c[1], c[1], c[0], c[0], c[0], c[0], cosLat*cosLat)
 	}
-	args = append(args, limit)
+	if accept != nil {
+		args = append(args, probeCandidateCap)
+	} else {
+		args = append(args, limit)
+	}
 
 	rows, err := db.QueryContext(ctx, `SELECT `+db.cols()+`
 FROM `+from+`
@@ -855,12 +882,14 @@ LIMIT ?`, args...)
 	}
 	defer rows.Close()
 	var out []Feature
-	for rows.Next() {
+	for len(out) < limit && rows.Next() {
 		f, err := scanFeature(rows)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, f)
+		if accept == nil || accept(f) {
+			out = append(out, f)
+		}
 	}
 	return out, rows.Err()
 }
@@ -902,213 +931,111 @@ func foldKey(s string) string {
 	}), " ")
 }
 
-// Reverse returns the nearest named feature to a point, searching ever-wider
-// boxes until one is found. types, when non-empty, restricts candidates to
-// those feature types (e.g. ["city","town","village"] → the settlement you're
-// in, not the bench you're standing on). Returns nil if nothing lies within
-// ~5° (e.g. open ocean). ponytail: pure nearest feature; "which admin area
-// contains this point" needs boundary polygons, which we don't index.
+// Distances use a local plane with longitude scaled at the query latitude.
+// Both the index window and the ranking must use the same scale.
+const metresPerDegree = 111195.0
+
+func lonDelta(a, b float64) float64 {
+	d := math.Abs(a - b)
+	return math.Min(d, 360-d)
+}
+
+// pointWindow builds an indexed box enclosing the radius d (in latitude
+// degrees). Numbered parameters let the distance expression be reused for
+// filtering and ordering. The features table is aliased as f on both paths.
+func pointWindow(lat, lon, d float64, rtree bool) (from, where, dist string, args []any) {
+	cos := math.Cos(lat * math.Pi / 180)
+	width := math.Min(180, d/cos)
+	west, east := lon-width, lon+width
+	wrap := west <= -180 || east >= 180
+	if west <= -180 {
+		west += 360
+	}
+	if east >= 180 {
+		east -= 360
+	}
+	args = []any{lat, lon, cos * cos, lat - d, lat + d, west, east}
+	dx := "(f.lon-?2)"
+	if wrap {
+		dx = "min(abs(f.lon-?2),360-abs(f.lon-?2))"
+	}
+	dist = "((f.lat-?1)*(f.lat-?1) + " + dx + "*" + dx + "*?3)"
+	from = "features f"
+	where = "f.lat BETWEEN ?4 AND ?5"
+	if rtree {
+		// R*Tree coordinates round outwards to float32. Use overlap so
+		// points exactly on the edge survive for the full-precision check.
+		from = "features_rtree r JOIN features f ON f.id = r.id"
+		where = "r.maxLat >= ?4 AND r.minLat <= ?5"
+	}
+	switch {
+	case width == 180:
+		// All longitudes, including both representations of the seam.
+		args = args[:5]
+	case wrap && rtree:
+		where += " AND (r.maxLon >= ?6 OR r.minLon <= ?7)"
+	case wrap:
+		where += " AND (f.lon >= ?6 OR f.lon <= ?7)"
+	case rtree:
+		where += " AND r.maxLon >= ?6 AND r.minLon <= ?7"
+	default:
+		where += " AND f.lon BETWEEN ?6 AND ?7"
+	}
+	return
+}
+
+// The indexer's largest heuristic is 1.3, plus a 0.1 Wikipedia bump.
+// Bound the pull even for custom importance tables so we can prove when
+// no feature beyond the current window can outrank its winner.
+const (
+	reverseImportanceWeight = 1e-5
+	maxReverseImportance    = 2.0
+	maxReverseRadius        = 5.0
+)
+
+// Reverse ranks by squared distance minus a small landmark bonus. A corner
+// of the first nonempty box can be farther than a point just outside a side.
+// In that case one more window covers every possible better score.
 func Reverse(ctx context.Context, db *Index, lat, lon float64, types []string) (*Feature, error) {
-	// The first rung (~550m) must stay above reverseImportanceWeight's pull
-	// reach sqrt(1e-5)≈0.0032° (~350m): a landmark just outside a smaller
-	// first rung could no longer outpull a mundane feature inside it.
-	for _, d := range []float64{0.005, 0.05, 0.25, 1.0, 5.0} {
+	for _, d := range []float64{0.005, 0.05, 0.25, 1.0, maxReverseRadius} {
 		f, err := nearestWithin(ctx, db, lat, lon, d, types)
 		if err != nil {
 			return nil, err
 		}
-		if f != nil {
-			return f, nil
+		if f == nil {
+			continue
 		}
+		dy := f.Lat - lat
+		dx := lonDelta(f.Lon, lon) * math.Cos(lat*math.Pi/180)
+		reach2 := dy*dy + dx*dx + reverseImportanceWeight*(maxReverseImportance-min(f.Importance, maxReverseImportance))
+		if d < maxReverseRadius && reach2 > d*d {
+			return nearestWithin(ctx, db, lat, lon, min(math.Sqrt(reach2), maxReverseRadius), types)
+		}
+		return f, nil
 	}
 	return nil, nil
 }
 
-// reverseImportanceWeight gives prominent features a "pull" in reverse lookups:
-// the order key is dist² minus weight·importance, so a landmark (the Eiffel
-// Tower, a major peak or lake) wins over a mundane street a little closer,
-// while a low-importance POI does not. Replaces the old blanket POI demotion,
-// which hid every POI behind any nearby place/street.
-// ponytail: tuned by eye to ~a few hundred metres of pull for a top landmark;
-// expose as a flag if a real query-test set demands tuning.
-const reverseImportanceWeight = 1e-5
-
-// nearbyDistanceWeight converts the cos-corrected squared-degree distance into
-// an importance penalty for Nearby's ranking (importance − weight·dist²):
-// prominence dominates, distance breaks ties — the Matterhorn 8 km out
-// (~0.15 penalty) still outranks a hamlet next door.
-// ponytail: eyeballed; expose as a flag when a query-test set demands tuning.
-const nearbyDistanceWeight = 25.0
-
-// Nearby lists features within radiusKm of a point whose importance is at
-// least minImportance, ranked by importance − weight·dist² and annotated with
-// DistanceM. The importance floor is what makes "what's around Zermatt" return
-// villages and the Matterhorn instead of a wall of benches and streets.
-// exclude drops rows by OSM id — "around Zermatt" without Zermatt itself —
-// and is a no-op on index files predating the osm column.
-func Nearby(ctx context.Context, db *Index, lat, lon, radiusKm, minImportance float64, types []string, limit int, exclude ...string) ([]Feature, error) {
-	limit = clampLimit(limit)
-	// Planar degrees with cos(lat) lon correction, like nearestWithin.
-	// ponytail: fine at ≤50 km; antimeridian/pole wrap ignored.
-	cosLat := math.Cos(lat * math.Pi / 180)
-	k := cosLat * cosLat
-	d := radiusKm / 111
-	lonD := d
-	if cosLat > 0.01 {
-		lonD = d / cosLat
-	}
-	dist := `((f.lat-?)*(f.lat-?) + (f.lon-?)*(f.lon-?)*?)`
-	// Over-fetch 3× for the name dedupe and the admin-area filter below. ponytail: the same name within
-	// the radius is almost always the same physical thing twice in OSM (peak
-	// node + summit station: "Gornergrat"); keep the better-ranked one.
-	var rows *sql.Rows
-	var err error
-	// Which partial index covers this floor, as the literal predicate the
-	// planner needs to see ("" = none; typed queries use features_type_loc).
-	partial := ""
-	switch {
-	case len(types) > 0:
-	case db.notable && minImportance > notableFloor:
-		partial = `importance > ` + notableFloorSQL
-	case db.promIdx && minImportance >= prominentFloor:
-		partial = `importance >= ` + prominentFloorSQL
-	}
-	if (len(types) > 0 && db.typeIdx) || partial != "" {
-		// Btree fast path: the rtree box for radius=50 around a city holds
-		// ~1.1M candidates joined row-by-row just to keep the ~10k that pass
-		// the importance floor (~0.9s); a covering btree scans only the typed
-		// or prominent slice (~5-8ms). Two-step shape: the inner index-only
-		// subquery picks the ids, features rows are read for those alone.
-		bare := `((lat-?)*(lat-?) + (lon-?)*(lon-?)*?)`
-		inner := `lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?
-    AND importance >= ? AND ` + bare + ` <= ?`
-		var args []any
-		if len(types) > 0 {
-			inner = `type IN (?` + strings.Repeat(`,?`, len(types)-1) + `) AND ` + inner
-			for _, t := range types {
-				args = append(args, t)
-			}
-		} else {
-			// The floor as a literal (not a bind) lets the planner prove the
-			// partial index applies.
-			inner = partial + ` AND ` + inner
-		}
-		args = append(args, lat-d, lat+d, lon-lonD, lon+lonD, minImportance,
-			lat, lat, lon, lon, k, d*d,
-			nearbyDistanceWeight, lat, lat, lon, lon, k, 3*limit,
-			nearbyDistanceWeight, lat, lat, lon, lon, k, 3*limit)
-		rows, err = db.QueryContext(ctx, `SELECT `+db.cols()+`
-FROM features f
-WHERE f.id IN (
-  SELECT id FROM features
-  WHERE `+inner+`
-  ORDER BY importance - ? * `+bare+` DESC
-  LIMIT ?)
-ORDER BY f.importance - ? * `+dist+` DESC
-LIMIT ?`, args...)
-	} else {
-		where := `r.minLat >= ? AND r.maxLat <= ? AND r.minLon >= ? AND r.maxLon <= ?
-  AND f.importance >= ? AND ` + dist + ` <= ?`
-		args := []any{lat - d, lat + d, lon - lonD, lon + lonD, minImportance,
-			lat, lat, lon, lon, k, d * d}
-		if len(types) > 0 {
-			where += ` AND f.type IN (?` + strings.Repeat(`,?`, len(types)-1) + `)`
-			for _, t := range types {
-				args = append(args, t)
-			}
-		}
-		args = append(args, nearbyDistanceWeight, lat, lat, lon, lon, k, 3*limit)
-		rows, err = db.QueryContext(ctx, `SELECT `+db.cols()+`
-FROM features_rtree r JOIN features f ON f.id = r.id
-WHERE `+where+`
-ORDER BY f.importance - ? * `+dist+` DESC
-LIMIT ?`, args...)
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var out []Feature
-	seen := map[string]bool{}
-	for rows.Next() && len(out) < limit {
-		f, err := scanFeature(rows)
-		if err != nil {
-			return nil, err
-		}
-		if f.OSM != "" && slices.Contains(exclude, f.OSM) {
-			continue
-		}
-		// "Around Horgen" means places and landmarks, not the district the
-		// point lies in; ?type=county still lists them.
-		// ponytail: filtered after the fetch (type is not in the partial
-		// index), covered by the over-fetch; a page can come up short where
-		// most prominent rows are admin areas.
-		if len(types) == 0 && (f.Type == "county" || f.Type == "municipality") {
-			continue
-		}
-		if n := foldName(f.Name); seen[n] {
-			continue
-		} else {
-			seen[n] = true
-		}
-		dy := f.Lat - lat
-		dx := (f.Lon - lon) * cosLat
-		f.DistanceM = math.Round(math.Sqrt(dy*dy+dx*dx) * 111195) // mean metres per degree
-		out = append(out, f)
-	}
-	return out, rows.Err()
-}
-
-const areaTypesSQL = `'river','sea','bay','continent','range','desert','valley','park','county','municipality','postcode'`
+const areaTypesSQL = "'river','sea','bay','continent','range','desert','valley','park','county','municipality','postcode'"
 
 func nearestWithin(ctx context.Context, db *Index, lat, lon, d float64, types []string) (*Feature, error) {
-	// Longitude degrees shrink toward the poles; scale them by cos(lat) so the
-	// distance ordering is roughly metric. ponytail: planar, fine at this
-	// scale; antimeridian wrap ignored.
-	cosLat := math.Cos(lat * math.Pi / 180)
-	k := cosLat * cosLat
-	var row *sql.Row
-	if len(types) > 0 && db.typeIdx {
-		// Typed lookups skip the rtree: the (type,lat,lon,…) btree prunes by
-		// type before scanning the box, which the rtree cannot — a 5° box over
-		// Europe holds ~45M rtree candidates (~4min to join and sort), but only
-		// the typed slice of a lat band here (~50ms). Two-step shape on
-		// purpose: the inner covering-index subquery never touches the wide
-		// features rows until the single winner is known.
-		args := make([]any, 0, len(types)+10)
+	// The type index covers the inner query. Only fetch the winning row.
+	from, where, dist, args := pointWindow(lat, lon, d, len(types) == 0 || !db.typeIdx)
+	if len(types) == 0 {
+		where += " AND f.type NOT IN (" + areaTypesSQL + ")"
+	} else {
+		where += " AND f.type IN (?" + strings.Repeat(",?", len(types)-1) + ")"
 		for _, t := range types {
 			args = append(args, t)
 		}
-		args = append(args, lat-d, lat+d, lon-d, lon+d, lat, lat, lon, lon, k, reverseImportanceWeight)
-		row = db.QueryRowContext(ctx, `
-SELECT `+db.cols()+` FROM features f WHERE f.id = (
-  SELECT id FROM features
-  WHERE type IN (?`+strings.Repeat(`,?`, len(types)-1)+`) AND lat BETWEEN ? AND ? AND lon BETWEEN ? AND ?
-  ORDER BY (lat-?)*(lat-?) + (lon-?)*(lon-?)*? - ? * importance
-  LIMIT 1)`, args...)
-	} else {
-		where := `r.minLat >= ? AND r.maxLat <= ? AND r.minLon >= ? AND r.maxLon <= ?`
-		args := []any{lat - d, lat + d, lon - d, lon + d}
-		if len(types) == 0 {
-			// Areas indexed as one arbitrary point (a river's node mean, a
-			// district on its seat, a postcode centroid) are not "what is
-			// here"; ask for them with ?type=.
-			where += ` AND f.type NOT IN (` + areaTypesSQL + `)`
-		}
-		if len(types) > 0 {
-			where += ` AND f.type IN (?` + strings.Repeat(`,?`, len(types)-1) + `)`
-			for _, t := range types {
-				args = append(args, t)
-			}
-		}
-		args = append(args, lat, lat, lon, lon, k, reverseImportanceWeight)
-		row = db.QueryRowContext(ctx, `
-SELECT `+db.cols()+`
-FROM features_rtree r JOIN features f ON f.id = r.id
-WHERE `+where+`
-ORDER BY (f.lat-?)*(f.lat-?) + (f.lon-?)*(f.lon-?)*? - ? * f.importance
-LIMIT 1`, args...)
 	}
+	args = append(args, reverseImportanceWeight, maxReverseImportance)
+	row := db.QueryRowContext(ctx, `
+SELECT `+db.cols()+` FROM features f WHERE f.id = (
+  SELECT f.id FROM `+from+`
+  WHERE `+where+`
+  ORDER BY `+dist+` - ? * min(f.importance, ?), f.id
+  LIMIT 1)`, args...)
 	f, err := scanFeature(row)
 	if err == sql.ErrNoRows {
 		return nil, nil
@@ -1117,6 +1044,94 @@ LIMIT 1`, args...)
 		return nil, err
 	}
 	return &f, nil
+}
+
+// Prominence dominates distance for nearby landmarks: the Matterhorn
+// 8 km away still outranks a hamlet next door.
+const nearbyDistanceWeight = 25.0
+
+// Nearby ranks by importance minus a distance penalty. Fetch additional
+// batches when exclusions, admin areas or duplicate names consume a page.
+func Nearby(ctx context.Context, db *Index, lat, lon, radiusKm, minImportance float64, types []string, limit int, exclude ...string) ([]Feature, error) {
+	limit = clampLimit(limit)
+	d := radiusKm * 1000 / metresPerDegree
+	// The literal floor lets SQLite prove the partial index applies.
+	partial := ""
+	if len(types) == 0 {
+		switch {
+		case db.notable && minImportance > notableFloor:
+			partial = "f.importance > " + notableFloorSQL
+		case db.promIdx && minImportance >= prominentFloor:
+			partial = "f.importance >= " + prominentFloorSQL
+		}
+	}
+	fast := (len(types) > 0 && db.typeIdx) || partial != ""
+	from, where, dist, args := pointWindow(lat, lon, d, !fast)
+	if partial != "" {
+		where += " AND " + partial
+	}
+	if len(types) > 0 {
+		where += " AND f.type IN (?" + strings.Repeat(",?", len(types)-1) + ")"
+		for _, t := range types {
+			args = append(args, t)
+		}
+	}
+	where += " AND f.importance >= ? AND " + dist + " <= ?"
+	args = append(args, minImportance, d*d, nearbyDistanceWeight)
+
+	// Keep the inner query covered by the attribute index where possible.
+	// Break ties by id so successive pages never skip or repeat a row.
+	query := `SELECT ` + db.cols() + `, ranked.d2
+FROM (
+  SELECT f.id, ` + dist + ` AS d2, f.importance FROM ` + from + `
+  WHERE ` + where + `
+  ORDER BY f.importance - ? * ` + dist + ` DESC, f.id
+  LIMIT ? OFFSET ?
+) ranked JOIN features f ON f.id = ranked.id
+ORDER BY ranked.importance - ? * ranked.d2 DESC, ranked.id`
+	excluded := make(map[string]bool, len(exclude))
+	for _, id := range exclude {
+		excluded[id] = true
+	}
+	var out []Feature
+	seen := map[string]bool{}
+	for offset, size := 0, 3*limit; ; offset, size = offset+size, 2*size {
+		rows, err := db.QueryContext(ctx, query, append(args, size, offset, nearbyDistanceWeight)...)
+		if err != nil {
+			return nil, err
+		}
+		n := 0
+		for len(out) < limit && rows.Next() {
+			n++
+			var d2 float64
+			f, err := scanFeature(rows, &d2)
+			if err != nil {
+				rows.Close()
+				return nil, err
+			}
+			if f.OSM != "" && excluded[f.OSM] {
+				continue
+			}
+			if len(types) == 0 && (f.Type == "county" || f.Type == "municipality") {
+				continue
+			}
+			name := foldName(f.Name)
+			if seen[name] {
+				continue
+			}
+			seen[name] = true
+			metres := math.Round(math.Sqrt(d2) * metresPerDegree)
+			f.DistanceM = &metres
+			out = append(out, f)
+		}
+		rows.Close()
+		if err := rows.Err(); err != nil {
+			return nil, err
+		}
+		if len(out) == limit || n < size {
+			return out, nil
+		}
+	}
 }
 
 // LoadCountryNames maps ISO code → localized country names ("" → the feature's

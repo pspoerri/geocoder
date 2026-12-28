@@ -245,7 +245,7 @@ func searchHandler(db *Index) http.HandlerFunc {
 		}
 		bbox, err := parseBBox(query.Get("bbox"))
 		if err != nil {
-			http.Error(w, "invalid bbox (want minLon,minLat,maxLon,maxLat)", http.StatusBadRequest)
+			http.Error(w, "invalid bbox (want west,south,east,north)", http.StatusBadRequest)
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), queryTimeout)
@@ -263,7 +263,10 @@ func searchHandler(db *Index) http.HandlerFunc {
 		lang := query.Get("lang")
 		for i := range res {
 			res[i].Matched = matchOf(&res[i], q)
-			present(&res[i], lang)
+			if err := present(ctx, &res[i], lang); err != nil {
+				writeQueryError(w, r, "search", err)
+				return
+			}
 			showMatchedName(&res[i], q, lang)
 		}
 		if res == nil {
@@ -314,7 +317,10 @@ func reverseHandler(db *Index) http.HandlerFunc {
 			return
 		}
 		f.Timezone = finder.GetTimezoneName(lon, lat) // timezone of the queried point
-		present(f, r.URL.Query().Get("lang"))
+		if err := present(ctx, f, r.URL.Query().Get("lang")); err != nil {
+			writeQueryError(w, r, "reverse", err)
+			return
+		}
 		writeJSON(w, f)
 	}
 }
@@ -361,7 +367,10 @@ func nearbyHandler(db *Index) http.HandlerFunc {
 		}
 		lang := q.Get("lang")
 		for i := range res {
-			present(&res[i], lang)
+			if err := present(ctx, &res[i], lang); err != nil {
+				writeQueryError(w, r, "nearby", err)
+				return
+			}
 		}
 		if res == nil {
 			res = []Feature{} // empty area → [], not null
@@ -418,8 +427,8 @@ func parseLonLat(s string) (*[2]float64, error) {
 	return &[2]float64{lon, lat}, nil
 }
 
-// parseBBox parses "minLon,minLat,maxLon,maxLat" (GeoJSON order, as used by
-// ?bbox=). Empty string → (nil, nil). Rejects out-of-range or inverted boxes.
+// parseBBox parses "west,south,east,north" in GeoJSON order. A box
+// crossing the antimeridian has west > east.
 func parseBBox(s string) (*[4]float64, error) {
 	if s == "" {
 		return nil, nil
@@ -436,7 +445,7 @@ func parseBBox(s string) (*[4]float64, error) {
 		}
 		b[i] = f
 	}
-	if b[0] < -180 || b[2] > 180 || b[1] < -90 || b[3] > 90 || b[0] > b[2] || b[1] > b[3] {
+	if math.Abs(b[0]) > 180 || math.Abs(b[2]) > 180 || b[1] < -90 || b[3] > 90 || b[1] > b[3] {
 		return nil, fmt.Errorf("bbox out of range or inverted")
 	}
 	return &b, nil
@@ -492,7 +501,10 @@ var sovereign = map[string]string{
 // present finalizes a row for the response: timezone (kept if the handler set
 // one), a timezone→country fallback for rows the build left countryless,
 // localized name/country, the display label, and the zoom/bbox hints.
-func present(f *Feature, lang string) {
+func present(ctx context.Context, f *Feature, lang string) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if f.Timezone == "" {
 		f.Timezone = finder.GetTimezoneName(f.Lon, f.Lat)
 	}
@@ -507,7 +519,10 @@ func present(f *Feature, lang string) {
 		f.Country = tzCountry[f.Timezone]
 	}
 	if bounds != nil && local {
-		chain, isos, err := bounds.chain(f.Lat, f.Lon, lang, f.Country)
+		chain, isos, err := bounds.chain(ctx, f.Lat, f.Lon, lang, f.Country)
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
 		if err != nil {
 			log.Printf("boundaries: %v", err)
 		}
@@ -568,6 +583,7 @@ func present(f *Feature, lang string) {
 		box := *extent
 		f.BBox = &box // the area's real extent instead of the box guessed from its type
 	}
+	return nil
 }
 
 func writeJSON(w http.ResponseWriter, v any) {

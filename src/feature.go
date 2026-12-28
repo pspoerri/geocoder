@@ -30,7 +30,7 @@ type Feature struct {
 	Wikidata    string            `json:"wikidata,omitempty"`   // Wikidata QID (e.g. Q243); a stable cross-rebuild key
 	OSM         string            `json:"osm_id,omitempty"`     // OSM id, "n"/"w" + numeric id; stable cross-rebuild key
 	Timezone    string            `json:"timezone,omitempty"`
-	DistanceM   float64           `json:"distance_m,omitempty"` // metres from the query point; /nearby only
+	DistanceM   *float64          `json:"distance_m,omitempty"` // nil outside /nearby; zero at the query point
 	Zoom        int               `json:"zoom,omitempty"`       // suggested map zoom for this feature; filled at query time
 	BBox        *[4]float64       `json:"bbox,omitempty"`       // minLon,minLat,maxLon,maxLat sized to Zoom; filled at query time
 }

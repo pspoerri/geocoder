@@ -4,9 +4,51 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"path/filepath"
 	"testing"
 )
+
+func TestSearchExactBeyondFirstHundred(t *testing.T) {
+	var feats []Feature
+	for i := range 152 {
+		feats = append(feats, Feature{Name: fmt.Sprintf("Santa %d", i), Importance: 1})
+	}
+	feats = append(feats, Feature{Name: "Santa", Importance: .5})
+	db := indexOf(t, feats)
+	if _, err := db.Exec("PRAGMA user_version=3"); err != nil {
+		t.Fatal(err)
+	}
+	for _, center := range []*[2]float64{nil, {0, 0}} {
+		got, err := Search(t.Context(), NewIndex(db), SearchQuery{Text: "Santa", Limit: 1, Center: center})
+		if err != nil || len(got) != 1 || got[0].Name != "Santa" {
+			t.Errorf("center=%v: got %+v (%v)", center, got, err)
+		}
+	}
+}
+
+func TestSearchAntimeridian(t *testing.T) {
+	db := NewIndex(indexOf(t, []Feature{
+		{Name: "Island", Lon: -179.99, Importance: .5},
+		{Name: "Island", Lon: 170, Importance: .9},
+		{Name: "Island", Lon: 179.99, Importance: .4},
+	}))
+	box, err := parseBBox("179,-1,-179,1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, b := range []*[4]float64{nil, box} {
+		got, err := Search(t.Context(), db, SearchQuery{Text: "Island", Center: &[2]float64{179.999, 0}, BBox: b})
+		if err != nil || len(got) == 0 || got[0].Lon != -179.99 || b != nil && len(got) != 1 {
+			t.Errorf("box=%v: got %+v (%v)", b, got, err)
+		}
+	}
+	for _, invalid := range []string{"181,-1,179,1", "179,-1,-181,1", "179,1,-179,-1"} {
+		if _, err := parseBBox(invalid); err == nil {
+			t.Errorf("accepted bbox %q", invalid)
+		}
+	}
+}
 
 // indexOf builds a throwaway index from the given features for a single test.
 func indexOf(t *testing.T, feats []Feature) *sql.DB {

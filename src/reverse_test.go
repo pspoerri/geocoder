@@ -6,6 +6,46 @@ import (
 	"testing"
 )
 
+func TestReverseBeyondFirstWindow(t *testing.T) {
+	for _, tc := range []struct {
+		name           string
+		lat, lon       float64
+		inside, winner Feature
+	}{
+		{"corner", 0, 0,
+			Feature{Lat: .0048, Lon: .0048, Importance: .5},
+			Feature{Lat: .0051, Importance: .5}},
+		{"longitude scale", 60, 0,
+			Feature{Lat: 60.004, Importance: .5},
+			Feature{Lat: 60, Lon: .006, Importance: .5}},
+		{"landmark pull", 0, 0,
+			Feature{Lat: .0048, Importance: .2},
+			Feature{Lat: .0051, Importance: 1.1}},
+		{"dateline east", 0, 179.999,
+			Feature{Lat: .004, Lon: 179.999},
+			Feature{Lon: -179.999}},
+		{"dateline west", 0, -179.999,
+			Feature{Lat: .004, Lon: -179.999},
+			Feature{Lon: 179.999}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.inside.Name, tc.winner.Name = "inside", "winner"
+			tc.inside.Type, tc.winner.Type = "village", "village"
+			raw := indexOf(t, []Feature{tc.inside, tc.winner})
+			if err := CreateAttributeIndexes(raw); err != nil {
+				t.Fatal(err)
+			}
+			db := NewIndex(raw)
+			for _, types := range [][]string{nil, {"village"}} {
+				got, err := Reverse(t.Context(), db, tc.lat, tc.lon, types)
+				if err != nil || got == nil || got.Name != "winner" {
+					t.Errorf("types %v: got %+v (%v)", types, got, err)
+				}
+			}
+		})
+	}
+}
+
 func TestReverseNearest(t *testing.T) {
 	path := newTestIndex(t)
 	db, err := OpenIndex(path)
@@ -255,7 +295,7 @@ func TestBtreeFastPathsMatchRtree(t *testing.T) {
 			t.Fatalf("nearby floor=%v types=%v: rtree %d results, btree %d", c.minImp, c.types, len(a), len(b))
 		}
 		for i := range a {
-			if a[i].Name != b[i].Name || a[i].DistanceM != b[i].DistanceM {
+			if a[i].Name != b[i].Name || *a[i].DistanceM != *b[i].DistanceM {
 				t.Fatalf("nearby floor=%v types=%v row %d: rtree=%+v btree=%+v", c.minImp, c.types, i, a[i], b[i])
 			}
 		}

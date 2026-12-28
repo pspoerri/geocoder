@@ -23,6 +23,19 @@ func TestAddressFeature(t *testing.T) {
 	}
 }
 
+func TestSearchPunctuatedAddress(t *testing.T) {
+	db := NewIndex(indexOf(t, []Feature{
+		{Name: "Bahnhofstrasse 110", Type: "address", Locality: "Zürich", Alt: "80010"},
+		{Name: "Bahnhofstrasse 1", Type: "address", Locality: "Zürich", Alt: "8001"},
+	}))
+	for _, q := range []string{"Bahnhofstrasse 1, Zürich", "Bahnhofstrasse 1,Zürich", "Bahnhofstrasse (1) Zürich", "8001, Zürich"} {
+		got, err := Search(t.Context(), db, SearchQuery{Text: q})
+		if err != nil || len(got) != 1 || got[0].Name != "Bahnhofstrasse 1" {
+			t.Errorf("%q = %+v, %v, want only Bahnhofstrasse 1", q, got, err)
+		}
+	}
+}
+
 func TestSearchAddress(t *testing.T) {
 	path := newTestIndex(t)
 	db, err := OpenIndex(path)

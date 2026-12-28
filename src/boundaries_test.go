@@ -1,10 +1,13 @@
 package main
 
 import (
+	"context"
 	"database/sql"
+	"errors"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 )
 
 func way(pts ...[2]float64) []byte {
@@ -54,6 +57,12 @@ func TestBoundaryChain(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer b.db.Close()
+	b.db.SetMaxOpenConns(1)
+	g, err := b.polygon(t.Context(), 12, 5_000_000)
+	if err != nil || len(g.Geometry.Coordinates) != 1 || len(g.Geometry.Coordinates[0][0]) != 5 {
+		t.Fatalf("oversimplified single-way boundary: %+v (%v)", g, err)
+	}
 	for _, c := range []struct {
 		lat, lon  float64
 		want, iso string
@@ -69,7 +78,7 @@ func TestBoundaryChain(t *testing.T) {
 		{0.5, 178, "", ""},
 		{0.5, -178, "", ""},
 	} {
-		chain, isos, err := b.chain(c.lat, c.lon, "", "")
+		chain, isos, err := b.chain(t.Context(), c.lat, c.lon, "", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -84,6 +93,32 @@ func TestBoundaryChain(t *testing.T) {
 		if got != c.want || iso != c.iso {
 			t.Errorf("(%v, %v): chain %q iso %q, want %q %q", c.lat, c.lon, got, iso, c.want, c.iso)
 		}
+	}
+}
+
+func TestBoundaryEnrichmentDeadline(t *testing.T) {
+	db := indexOf(t, nil)
+	if _, err := db.Exec(boundarySchema); err != nil {
+		t.Fatal(err)
+	}
+	old := bounds
+	bounds = &boundaries{db: db}
+	defer func() { bounds = old }()
+	db.SetMaxOpenConns(1)
+	conn, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	// Hold the pool's only connection beyond the request budget. Release
+	// it even if a regression leaves the lookup waiting without a context.
+	timer := time.AfterFunc(2*time.Second, func() { conn.Close() })
+	defer timer.Stop()
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Millisecond)
+	defer cancel()
+	f := Feature{Type: "city", Timezone: "Europe/Zurich"}
+	if err := present(ctx, &f, ""); !errors.Is(err, context.DeadlineExceeded) || db.Stats().InUse != 1 {
+		t.Fatalf("enrichment should time out while the connection is held, got %v", err)
 	}
 }
 
@@ -102,7 +137,9 @@ func TestContinent(t *testing.T) {
 func TestPresentPostcode(t *testing.T) {
 	tzCountry = zoneCountry()
 	f := Feature{Name: "8001", Type: "postcode", Locality: "Zürich", Country: "CH", Timezone: "Europe/Zurich"}
-	present(&f, "")
+	if err := present(t.Context(), &f, ""); err != nil {
+		t.Fatal(err)
+	}
 	if f.Name != "Zürich" || f.Postcode != "8001" || f.PlaceName != "8001 Zürich, CH" {
 		t.Errorf("got name %q postcode %q label %q", f.Name, f.Postcode, f.PlaceName)
 	}
@@ -160,7 +197,7 @@ func TestCityBeforeState(t *testing.T) {
 		{Name: "York", Type: "city", Country: "CU", OSM: "n2", Lat: 1, Lon: 1},
 		{Name: "York", Type: "city", Country: "US", OSM: "n3", Lat: 1.5, Lon: 1.5},
 	}
-	cityBeforeState(exact)
+	cityBeforeState(t.Context(), exact)
 	var got []string
 	for _, f := range exact {
 		got = append(got, f.OSM)

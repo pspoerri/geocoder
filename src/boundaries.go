@@ -486,8 +486,8 @@ func hasBoundaries(db *sql.DB) bool {
 }
 
 // inside reports whether the point (fixed-point) lies in the area.
-func (b *boundaries) inside(area, x, y int64) (bool, error) {
-	rows, err := b.db.Query(`SELECT w.pts FROM area_ways a JOIN ways w ON w.id = a.way
+func (b *boundaries) inside(ctx context.Context, area, x, y int64) (bool, error) {
+	rows, err := b.db.QueryContext(ctx, `SELECT w.pts FROM area_ways a JOIN ways w ON w.id = a.way
 		WHERE a.area = ? AND a.minlat <= ? AND a.maxlat >= ?`, area, y, y)
 	if err != nil {
 		return false, err
@@ -509,8 +509,8 @@ func (b *boundaries) inside(area, x, y int64) (bool, error) {
 // only one: `country` if it is among them, else the lowest relation id). Each area is the index row for it
 // when the file links one (so it carries that row's names and position), else
 // the boundary relation's own name.
-func (b *boundaries) chain(lat, lon float64, lang, country string) (out []AdminArea, isos []string, err error) {
-	rows, err := b.db.Query(`SELECT a.id, a.level, a.name, a.names, a.wikidata, a.iso, a.btype, a.blat, a.blon,
+func (b *boundaries) chain(ctx context.Context, lat, lon float64, lang, country string) (out []AdminArea, isos []string, err error) {
+	rows, err := b.db.QueryContext(ctx, `SELECT a.id, a.level, a.name, a.names, a.wikidata, a.iso, a.btype, a.blat, a.blon,
 			r.minlon, r.minlat, r.maxlon, r.maxlat
 		FROM area_box r JOIN areas a ON a.id = r.id
 		WHERE r.minlat <= ?1 AND r.maxlat >= ?1
@@ -554,7 +554,7 @@ func (b *boundaries) chain(lat, lon float64, lang, country string) (out []AdminA
 	x, y := fix(lon), fix(lat)
 	countries := 0
 	for _, c := range cands {
-		in, err := b.inside(c.id, x, y)
+		in, err := b.inside(ctx, c.id, x, y)
 		if err != nil {
 			return nil, nil, err
 		}
@@ -569,7 +569,7 @@ func (b *boundaries) chain(lat, lon float64, lang, country string) (out []AdminA
 			json.Unmarshal([]byte(c.names.String), &names)
 		}
 		if b.base != nil && c.btype.Valid {
-			f, err := scanFeature(b.base.QueryRow(`SELECT `+b.base.cols()+` FROM features f
+			f, err := scanFeature(b.base.QueryRowContext(ctx, `SELECT `+b.base.cols()+` FROM features f
 				WHERE f.type = ? AND f.lat = ? AND f.lon = ? LIMIT 1`, c.btype.String, c.blat.Float64, c.blon.Float64))
 			if err == nil {
 				// The type stays the area's: the district of Visp is a

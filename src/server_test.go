@@ -179,8 +179,11 @@ func TestPresentNoCountryForContinent(t *testing.T) {
 	v := Feature{Name: "Dorf", Type: "village", Lat: 51, Lon: 10}
 	c.Timezone, v.Timezone = "Europe/Berlin", "Europe/Berlin"
 	tzCountry = zoneCountry()
-	present(&c, "")
-	present(&v, "")
+	for _, f := range []*Feature{&c, &v} {
+		if err := present(t.Context(), f, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
 	if c.Country != "" || v.Country != "DE" {
 		t.Errorf("continent country %q (want none), village %q (want DE)", c.Country, v.Country)
 	}
@@ -237,7 +240,7 @@ func TestOpenAPI(t *testing.T) {
 	}
 	b, _ := json.Marshal(Feature{Name: "x", NameEn: "x", Names: map[string]string{"a": "b"}, Country: "x", CountryName: "x",
 		Locality: "x", Matched: &Match{}, Postcode: "x", Boundary: "x", Admin: []AdminArea{{}}, PlaceName: "x", Wikidata: "x", OSM: "x",
-		Timezone: "x", DistanceM: 1, Zoom: 1, BBox: &[4]float64{}})
+		Timezone: "x", DistanceM: new(float64), Zoom: 1, BBox: &[4]float64{}})
 	var fields map[string]any
 	json.Unmarshal(b, &fields)
 	props := spec.Components.Schemas["Feature"].Properties
@@ -253,6 +256,12 @@ func TestOpenAPI(t *testing.T) {
 	for typ := range typeZoom {
 		if !enum[typ] {
 			t.Errorf("type %s missing from the spec", typ)
+		}
+	}
+	adminTypes := spec.Components.Schemas["AdminArea"].Properties["type"].Enum
+	for level := 2; level <= 8; level++ {
+		if typ := levelType(level); !slices.Contains(adminTypes, typ) {
+			t.Errorf("admin type %s missing from the spec", typ)
 		}
 	}
 }
