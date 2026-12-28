@@ -250,6 +250,13 @@ when a release needs a rebuilt index, and leave it alone otherwise.
 | v4 | `geocoder-v4.sqlite` (boundaries embedded) | v0.9.0 | 2026-11-23 |
 | v5 | `geocoder-v5.sqlite` (categories, alt names, node localities) | v0.10.0 | 2026-11-23 |
 
+**OVH Object Storage** holds a copy of the SQLite index under
+`https://wolke7.s3.eu-south-mil.io.cloud.ovh.net/geocoder/`
+(`s3://wolke7/geocoder/`). Keep the versioned filename when copying the
+index there, e.g. `s3://wolke7/geocoder/geocoder-v5.sqlite`. The pod reads
+from the `geocoder-data` volume, so deploying a new index still requires
+the volume upload below.
+
 Upgrade order: upload the new file next to the live one, then tag the
 release. Prod keeps serving the old file during the upload, the rollout
 switches binary and index together, and rolling back is the previous tag
